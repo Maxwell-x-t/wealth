@@ -349,6 +349,8 @@ class DcaBoostStatus(BaseModel):
     drawdowns: Dict[str, float] = {}
     vix_level: Optional[float] = None
     vix_source: Optional[str] = None
+    vix_as_of: Optional[date] = None
+    vix_quoted_at: Optional[str] = None
     multiplier: float = 0
     annual_cap_pct: float = 50
     annual_cap_amount: float = 0
@@ -391,6 +393,8 @@ class DcaLiveCategorySignal(BaseModel):
 class DcaLiveVixSignal(BaseModel):
     enabled: bool = True
     level: Optional[float] = None
+    as_of: Optional[date] = None
+    quoted_at: Optional[str] = None
     factor: float = 1.0
     source: Optional[str] = None
     error: Optional[str] = None

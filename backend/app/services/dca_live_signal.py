@@ -24,9 +24,9 @@ from app.services.holdings import CATEGORY_LABELS
 from app.services.index_history import (
     NASDAQ_SYMBOL,
     SP500_SYMBOL,
-    VIX_SYMBOL,
     fetch_daily_closes,
     latest_bundled_price,
+    resolve_latest_vix,
 )
 from app.services.investment_plan import generate_investment_plans
 from app.services.market_data import fetch_yahoo_index_quote
@@ -171,19 +171,15 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
     index_errors: Dict[str, str] = {}
     quotes: Dict[str, float] = {}
     quote_sources: Dict[str, str] = {}
-    for symbol in (NASDAQ_SYMBOL, SP500_SYMBOL, VIX_SYMBOL):
+    for symbol in (NASDAQ_SYMBOL, SP500_SYMBOL):
         try:
             quote = fetch_yahoo_index_quote(symbol, timeout=8.0)
             quotes[symbol] = quote.price
             quote_sources[symbol] = "yahoo"
         except Exception as exc:  # noqa: BLE001
             index_errors[symbol] = str(exc)
-            if symbol == VIX_SYMBOL:
-                local_vix = latest_bundled_price(VIX_SYMBOL)
-                if local_vix is not None:
-                    quotes[symbol] = local_vix
-                    quote_sources[symbol] = "local_monthly"
-                    index_errors[symbol] = f"Yahoo 失败，已用本地月线: {exc}"
+
+    vix_level, vix_as_of, vix_source, vix_error, vix_quoted_at = resolve_latest_vix(today)
 
     nasdaq_daily = sp500_daily = None
     try:
@@ -205,9 +201,6 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
             continue
         quotes[symbol] = local_px
         quote_sources[symbol] = "local_monthly"
-
-    vix_level = quotes.get(VIX_SYMBOL)
-    vix_source = quote_sources.get(VIX_SYMBOL)
 
     # 盘中 MA 不再乘 VIX；危机加仓单独追加预算
     lookback_days = int(float(config.get("dca_boost_lookback_days", 365)))
@@ -377,9 +370,11 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
         "vix": {
             "enabled": True,
             "level": round(float(vix_level), 2) if vix_level is not None else None,
+            "as_of": vix_as_of,
+            "quoted_at": vix_quoted_at,
             "factor": round(float(crisis["multiplier"]), 4),
             "source": vix_source,
-            "error": index_errors.get(VIX_SYMBOL) if vix_source != "yahoo" else None,
+            "error": vix_error,
         },
         "crisis": {
             "triggered": crisis["triggered"],

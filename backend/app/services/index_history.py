@@ -24,6 +24,10 @@ FRED_SERIES = {
 }
 DATAHUB_SP500_URL = "https://datahub.io/core/s-and-p-500/r/data.csv"
 CBOE_VIX_HISTORY_URL = "https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv"
+CNBC_VIX_URL = (
+    "https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol"
+    "?symbols=.VIX&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1"
+)
 EASTMONEY_KLINE_URL = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
 # 东财无 ^IXIC 综合指数长历史，用纳斯达克100(NDX)对齐大陆纳指 ETF
 EASTMONEY_DAILY_SECID = {
@@ -37,6 +41,9 @@ _CACHE: Dict[Tuple[str, str, str], Dict[Tuple[int, int], float]] = {}
 _FULL_SERIES_CACHE: Dict[str, Dict[Tuple[int, int], float]] = {}
 _DAILY_CACHE: Dict[Tuple[str, str, str], Dict[date, float]] = {}
 _DAILY_FULL_CACHE: Dict[str, Dict[date, float]] = {}
+_VIX_QUOTE: dict | None = None
+VIX_STALE_TRADING_DAYS = 3
+VIX_LIVE_CACHE_SECONDS = 300
 
 
 def iter_months(start: date, end: date) -> List[Tuple[int, int]]:
@@ -99,6 +106,74 @@ def _median_gap_days(series: Dict[date, float]) -> float:
 
 def _is_dense_daily(series: Dict[date, float], min_points: int = 200) -> bool:
     return len(series) >= min_points and _median_gap_days(series) <= 3
+
+
+def _weekday_gap(start: date, end: date) -> int:
+    """统计 (start, end] 之间的工作日天数，用作交易日滞后的近似。"""
+    if end <= start:
+        return 0
+    days = 0
+    cursor = start + timedelta(days=1)
+    while cursor <= end:
+        if cursor.weekday() < 5:
+            days += 1
+        cursor += timedelta(days=1)
+    return days
+
+
+def _invalidate_vix_caches() -> None:
+    global _VIX_QUOTE
+    _VIX_QUOTE = None
+    clear_daily_series_cache()
+    _FULL_SERIES_CACHE.pop(VIX_SYMBOL, None)
+    for key in list(_CACHE):
+        if key[0] == VIX_SYMBOL:
+            _CACHE.pop(key, None)
+
+
+def _merge_vix_monthly_from_daily(series: Dict[date, float]) -> None:
+    """用日线最后一根收盘回写各月，避免月线快照停在过期交易日。"""
+    if not series:
+        return
+    payload: Dict[str, Dict[str, float]] = {}
+    if BUNDLED_DATA_PATH.exists():
+        try:
+            payload = json.loads(BUNDLED_DATA_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            payload = {}
+    monthly = {str(key): float(value) for key, value in (payload.get(VIX_SYMBOL) or {}).items()}
+    for obs, price in sorted(series.items()):
+        monthly[f"{obs.year:04d}-{obs.month:02d}"] = round(float(price), 6)
+    payload[VIX_SYMBOL] = dict(sorted(monthly.items()))
+    BUNDLED_DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    tmp = BUNDLED_DATA_PATH.with_suffix(".json.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(BUNDLED_DATA_PATH)
+    _FULL_SERIES_CACHE.pop(VIX_SYMBOL, None)
+
+
+def _refresh_vix_daily_if_stale(
+    local: Dict[date, float] | None,
+    as_of: date,
+    timeout: float,
+) -> tuple[Dict[date, float], str, str | None]:
+    """本地日线落后超过 3 个工作日时，用 CBOE 最新收盘补齐。"""
+    series = dict(local or {})
+    latest = max(series) if series else None
+    if latest is not None and _weekday_gap(latest, as_of) <= VIX_STALE_TRADING_DAYS:
+        return series, "local_daily", None
+    try:
+        remote = _fetch_cboe_vix_daily(timeout=timeout)
+        series.update(remote)
+        _save_bundled_daily_series(VIX_SYMBOL, series)
+        _merge_vix_monthly_from_daily(series)
+        _invalidate_vix_caches()
+        return series, "cboe", None
+    except Exception as exc:  # noqa: BLE001
+        if series:
+            return series, "local_daily", f"CBOE 失败，已用本地日线: {exc}"
+        return {}, "local_monthly", f"CBOE 失败: {exc}"
 
 
 def _load_bundled_daily_series(symbol: str) -> Dict[date, float] | None:
@@ -359,6 +434,8 @@ def _fetch_datahub_sp500_monthly(timeout: float = 180.0) -> Dict[Tuple[int, int]
 def _load_daily_full_series(symbol: str, timeout: float = 12.0) -> Dict[date, float]:
     """加载真日频：本地日线缓存 → 东财/CBOE/FRED → 月线兜底。"""
     local_daily = _load_bundled_daily_series(symbol)
+    if symbol == VIX_SYMBOL:
+        local_daily, _, _ = _refresh_vix_daily_if_stale(local_daily, date.today(), timeout=timeout)
     if local_daily and _is_dense_daily(local_daily):
         return local_daily
 
@@ -404,8 +481,11 @@ def _load_daily_full_series(symbol: str, timeout: float = 12.0) -> Dict[date, fl
 
 
 def _get_daily_full_series(symbol: str, timeout: float = 12.0) -> Dict[date, float]:
-    if symbol in _DAILY_FULL_CACHE:
-        return _DAILY_FULL_CACHE[symbol]
+    cached = _DAILY_FULL_CACHE.get(symbol)
+    if cached is not None:
+        if symbol != VIX_SYMBOL or _weekday_gap(max(cached), date.today()) <= VIX_STALE_TRADING_DAYS:
+            return cached
+        _DAILY_FULL_CACHE.pop(symbol, None)
     full = _load_daily_full_series(symbol, timeout=timeout)
     _DAILY_FULL_CACHE[symbol] = full
     return full
@@ -532,6 +612,106 @@ def latest_bundled_price(symbol: str) -> float | None:
         return None
     latest_key = max(series)
     return float(series[latest_key])
+
+
+def _parse_cnbc_session_day(quote: dict) -> date:
+    raw = str(quote.get("last_time") or "").strip()
+    if raw:
+        try:
+            return date.fromisoformat(raw[:10])
+        except ValueError:
+            pass
+    label = str(quote.get("last_timedate") or "").strip()
+    token = label.split()[0] if label else ""
+    for fmt in ("%m/%d/%y", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(token, fmt).date()
+        except ValueError:
+            continue
+    raise RuntimeError("CNBC 无报价日期")
+
+
+def _fetch_cnbc_vix(timeout: float = 8.0) -> tuple[float, date, str]:
+    """读取 CNBC .VIX 最新报价。休市时返回上一笔，并带上报价时间。"""
+    headers = {"User-Agent": USER_AGENT}
+    with httpx.Client(timeout=timeout, headers=headers, follow_redirects=True) as client:
+        response = client.get(CNBC_VIX_URL)
+        response.raise_for_status()
+        payload = response.json()
+    quotes = ((payload.get("FormattedQuoteResult") or {}).get("FormattedQuote") or [])
+    if not quotes:
+        raise RuntimeError("CNBC 无 VIX 报价")
+    quote = quotes[0]
+    last = str(quote.get("last") or "").replace(",", "").strip()
+    if not last:
+        raise RuntimeError("CNBC 无最新价")
+    price = float(last)
+    if price <= 0:
+        raise RuntimeError("CNBC 价格无效")
+    session_day = _parse_cnbc_session_day(quote)
+    quoted_at = str(quote.get("last_timedate") or quote.get("last_time") or session_day.isoformat()).strip()
+    return price, session_day, quoted_at
+
+
+def resolve_latest_vix(
+    as_of: date | None = None,
+    timeout: float = 12.0,
+) -> tuple[float | None, date | None, str | None, str | None, str | None]:
+    """当前恐慌指数：(价格, 行情日, 来源, 错误, 报价时间)。
+
+    顺序为 CNBC 最新报价 → CBOE 日线收盘 → 本地日线 → 本地月线。
+    月线只在没有日线时使用。
+    """
+    global _VIX_QUOTE
+    as_of = as_of or date.today()
+    now = datetime.now()
+    cached = _VIX_QUOTE
+    if (
+        cached
+        and cached.get("source") == "cnbc"
+        and not cached.get("error")
+        and cached.get("day")
+        and cached["day"] <= as_of
+        and cached.get("fetched_at")
+        and (now - cached["fetched_at"]).total_seconds() < VIX_LIVE_CACHE_SECONDS
+    ):
+        return cached["level"], cached["day"], "cnbc", None, cached.get("quoted_at")
+
+    cnbc_error = None
+    try:
+        level, session_day, quoted_at = _fetch_cnbc_vix(timeout=min(timeout, 8.0))
+        if session_day <= as_of:
+            _VIX_QUOTE = {
+                "level": level,
+                "day": session_day,
+                "source": "cnbc",
+                "error": None,
+                "quoted_at": quoted_at,
+                "fetched_at": now,
+            }
+            return level, session_day, "cnbc", None, quoted_at
+        cnbc_error = f"CNBC 报价日 {session_day.isoformat()} 晚于 {as_of.isoformat()}"
+    except Exception as exc:  # noqa: BLE001
+        cnbc_error = f"CNBC 失败: {exc}"
+
+    local = _load_bundled_daily_series(VIX_SYMBOL) or {}
+    series, source, error = _refresh_vix_daily_if_stale(local, as_of, timeout)
+    if cnbc_error:
+        error = f"{cnbc_error}；{error}" if error else cnbc_error
+    eligible = {day: price for day, price in series.items() if day <= as_of}
+    if eligible:
+        day = max(eligible)
+        level = float(eligible[day])
+        return level, day, source, error, day.isoformat()
+
+    monthly = _load_bundled_series(VIX_SYMBOL) or {}
+    keys = [key for key in monthly if (key[0], key[1]) <= (as_of.year, as_of.month)]
+    if keys:
+        year, month = max(keys)
+        last_day = date(year, month, calendar.monthrange(year, month)[1])
+        session_day = min(last_day, as_of)
+        return float(monthly[(year, month)]), session_day, "local_monthly", error, f"{year:04d}-{month:02d}"
+    return None, None, None, error or "无 VIX 数据", None
 
 
 def _load_full_series(symbol: str, timeout: float = 180.0) -> Dict[Tuple[int, int], float]:

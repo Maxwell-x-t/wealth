@@ -21,11 +21,9 @@ from app.services.holdings import CATEGORY_LABELS, build_historical_price_index,
 from app.services.index_history import (
     NASDAQ_SYMBOL,
     SP500_SYMBOL,
-    VIX_SYMBOL,
     fetch_daily_closes,
-    latest_bundled_price,
+    resolve_latest_vix,
 )
-from app.services.market_data import fetch_yahoo_index_quote
 from app.services.plan_phase import tx_amount_cny, tx_effective_phase
 
 DCA_INDEX_CATEGORIES = ("nasdaq", "sp500")
@@ -135,22 +133,9 @@ def _category_drawdown(
     return max_dd
 
 
-def _resolve_vix_level(as_of: date) -> tuple[Optional[float], Optional[str]]:
-    try:
-        quote = fetch_yahoo_index_quote(VIX_SYMBOL, timeout=8.0)
-        return float(quote.price), "yahoo"
-    except Exception as exc:  # noqa: BLE001
-        local = latest_bundled_price(VIX_SYMBOL)
-        if local is not None:
-            return float(local), "local_monthly"
-        try:
-            series = fetch_daily_closes(VIX_SYMBOL, as_of - timedelta(days=14), as_of, timeout=8.0)
-            if series:
-                latest_day = max(series)
-                return float(series[latest_day]), "daily_cache"
-        except Exception:
-            pass
-        return None, str(exc)
+def _resolve_vix_level(as_of: date) -> tuple[Optional[float], Optional[str], Optional[date], Optional[str]]:
+    level, session_day, source, _error, quoted_at = resolve_latest_vix(as_of)
+    return level, source, session_day, quoted_at
 
 
 def _resolve_index_drawdowns(as_of: date, lookback_days: int) -> dict[str, float]:
@@ -197,6 +182,8 @@ def compute_drawdown_boost(
         "drawdowns": {},
         "vix_level": None,
         "vix_source": None,
+        "vix_as_of": None,
+        "vix_quoted_at": None,
         "multiplier": 0.0,
         "annual_cap_pct": annual_cap_pct,
         "annual_cap_amount": round(annual_cap_amount, 2),
@@ -230,9 +217,11 @@ def compute_drawdown_boost(
     result["max_drawdown_pct"] = round(max_dd, 2)
     result["trigger_category"] = trigger_category
 
-    vix_level, vix_source = _resolve_vix_level(as_of)
+    vix_level, vix_source, vix_as_of, vix_quoted_at = _resolve_vix_level(as_of)
     result["vix_level"] = round(vix_level, 2) if vix_level is not None else None
     result["vix_source"] = vix_source
+    result["vix_as_of"] = vix_as_of
+    result["vix_quoted_at"] = vix_quoted_at
 
     # 无明确月额时，用配置档位金额作为 base 的兼容：取当前回撤档固定额当「基准」再乘？
     # 按约定：倍数 × 当次定投。base_amount_cny 由调用方传入。

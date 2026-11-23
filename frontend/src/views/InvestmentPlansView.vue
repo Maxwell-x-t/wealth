@@ -590,10 +590,14 @@ function accountBuildingSub(summary) {
             <div v-else-if="liveSignal.crisis?.drawdown_pct != null" class="metric-sub">
               回撤 {{ liveSignal.crisis.drawdown_pct.toFixed(1) }}%，未触发
             </div>
-            <div v-if="liveSignal.vix.source === 'local_monthly'" class="metric-sub">
-              本地月线兜底
+            <div v-if="liveSignal.vix.quoted_at || liveSignal.vix.as_of" class="metric-sub">
+              截至 {{ liveSignal.vix.quoted_at || liveSignal.vix.as_of }}
+              <template v-if="liveSignal.vix.source === 'cnbc'"> · 最新报价</template>
+              <template v-else-if="liveSignal.vix.source === 'cboe'"> · 收盘</template>
+              <template v-else-if="liveSignal.vix.source === 'local_daily'"> · 本地日线</template>
+              <template v-else-if="liveSignal.vix.source === 'local_monthly'"> · 本地月线兜底</template>
             </div>
-            <div v-else-if="liveSignal.vix.error" class="metric-sub error-text">
+            <div v-if="liveSignal.vix.error" class="metric-sub error-text">
               {{ liveSignal.vix.error }}
             </div>
           </div>
@@ -691,6 +695,9 @@ function accountBuildingSub(summary) {
           当前最大指数回撤 {{ overview.dca_boost.max_drawdown_pct }}%
           <template v-if="overview.dca_boost?.vix_level != null">
             · VIX {{ overview.dca_boost.vix_level }}
+            <template v-if="overview.dca_boost.vix_quoted_at || overview.dca_boost.vix_as_of">
+              （{{ overview.dca_boost.vix_quoted_at || overview.dca_boost.vix_as_of }}）
+            </template>
           </template>
           ，未触发危机加仓
         </div>
