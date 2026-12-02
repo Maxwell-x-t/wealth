@@ -223,7 +223,10 @@ def decide(stock: Stock, current_shares: float, cfg: GridConfig | None = None) -
         band += "·质量否决买入"
     if action == "BUY" and cfg.veto_buy_on_unknown and stock.quality_flag == "unknown":
         action, new = "HOLD", current_shares
-        band += "·质量数据不足，暂停买入"
+        detail = stock.quality_note or "质量数据不足"
+        if "暂停买入" not in detail:
+            detail += "，暂停买入"
+        band += f"·{detail}"
     if action == "BUY" and (
         (cfg.veto_buy_on_coverage_risk and stock.coverage_flag == "risk") or
         (cfg.veto_buy_on_coverage_unknown and stock.coverage_flag == "unknown")

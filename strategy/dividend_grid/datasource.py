@@ -21,8 +21,10 @@ from .dividends import (
     DividendUnavailable,
     fetch_annual_eps_map,
     fetch_dividend_records,
+    fetch_sina_annual_eps_map,
     fiscal_dividend,
     payout_percent,
+    reconcile_annual_eps,
 )
 
 
@@ -37,6 +39,7 @@ class QualityMetrics:
     pb: Optional[float] = None
     market_cap: Optional[float] = None  # 总市值（元），用于推算分红总额
     source: str = ""
+    eps_note: str = ""  # 年报每股收益核对说明；空表示新浪与东方财富一致
 
 
 # 腾讯 qt.gtimg.cn 字段（~ 分隔）。64 = 股息率%，39 = 市盈率，46 = 市净率，
@@ -173,7 +176,8 @@ class AkShareDataSource:
     def __init__(self, token: Optional[str] = None):
         self._cache: dict[str, dict] = {}
         self._dividend_cache: dict[str, object] = {}
-        self._eps_cache: dict[str, dict[int, float]] = {}
+        self._sina_eps_cache: dict[str, Optional[dict[int, float]]] = {}
+        self._eastmoney_eps_cache: dict[str, Optional[dict[int, float]]] = {}
         self._token = (
             token
             or os.environ.get("XQ_A_TOKEN", "")
@@ -232,15 +236,23 @@ class AkShareDataSource:
                 raise DividendUnavailable(f"{code} 分红明细不可用：{exc}") from exc
         return self._dividend_cache[code]
 
-    def _annual_eps(self, code: str, year: Optional[int]) -> Optional[float]:
-        if year is None:
-            return None
-        if code not in self._eps_cache:
+    def _eps_map(self, code: str, cache: dict, fetch) -> Optional[dict[int, float]]:
+        if code not in cache:
             try:
-                self._eps_cache[code] = fetch_annual_eps_map(code)
+                cache[code] = fetch(code)
             except Exception:  # noqa: BLE001
-                self._eps_cache[code] = {}
-        return self._eps_cache[code].get(year)
+                cache[code] = None
+        return cache[code]
+
+    def _annual_eps_check(self, code: str, year: Optional[int]) -> tuple[Optional[float], str]:
+        if year is None:
+            return None, "年报每股收益两边都没取到"
+        sina = self._eps_map(code, self._sina_eps_cache, fetch_sina_annual_eps_map)
+        eastmoney = self._eps_map(code, self._eastmoney_eps_cache, fetch_annual_eps_map)
+        return reconcile_annual_eps(
+            None if sina is None else sina.get(year),
+            None if eastmoney is None else eastmoney.get(year),
+        )
 
     def get_yield(self, code: str) -> tuple[float, str]:
         kv = self._fetch(code)
@@ -285,9 +297,10 @@ class AkShareDataSource:
         except Exception:  # noqa: BLE001
             snapshot = None
         fy_eps = None
+        eps_note = ""
         if snapshot is not None and snapshot.dps is not None:
             dps = snapshot.dps
-            fy_eps = self._annual_eps(code, snapshot.fiscal_year)
+            fy_eps, eps_note = self._annual_eps_check(code, snapshot.fiscal_year)
             eps = fy_eps if fy_eps is not None else ttm_eps
             payout = payout_percent(dps, fy_eps)
         else:
@@ -305,6 +318,7 @@ class AkShareDataSource:
             pb=pb,
             market_cap=cap_yi * 1e8 if cap_yi else None,
             source=src,
+            eps_note=eps_note,
         )
 
 

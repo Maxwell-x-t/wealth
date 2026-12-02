@@ -62,6 +62,7 @@ def test_live_yield_and_historical_signal_share_fiscal_calculation(monkeypatch):
     records = [record(year, f"{year + 1}-01-02", 0.6)]
     monkeypatch.setattr("dividend_grid.datasource.fetch_dividend_records", lambda _: records)
     monkeypatch.setattr("dividend_grid.datasource.fetch_annual_eps_map", lambda _: {year: 1.0})
+    monkeypatch.setattr("dividend_grid.datasource.fetch_sina_annual_eps_map", lambda _: {year: 1.0})
     source = AkShareDataSource()
     source._cache["a"] = {"现价": 10, "股息率(TTM)": 20, "股息(TTM)": 2, "每股收益": 1}
     assert source.get_yield("a")[0] == pytest.approx(6)

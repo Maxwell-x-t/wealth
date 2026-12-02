@@ -57,34 +57,98 @@ def _signed_number(value):
         return None
 
 
-def parse_annual_eps(payload: dict) -> dict[int, float]:
-    """年报基本每股收益，按财年对齐派息率分子。"""
-    result = payload.get("result")
-    if not result or not isinstance(result.get("data"), list):
-        raise ValueError("财务指标缺失，不能假定每股收益")
-    if result.get("pages", 1) > 1:
-        raise ValueError("财务指标分页不完整")
+SINA_FINANCE_URL = "https://quotes.sina.cn/cn/api/openapi.php/CompanyFinanceService.getFinanceReport2022"
+EASTMONEY_EPS_PAGE_SIZE = 50
+EPS_MATCH_TOLERANCE = 0.01
+
+
+def _annual_eps_from_rows(rows: list, date_key: str, value_getter) -> dict[int, float]:
     years: dict[int, float] = {}
-    for row in result["data"]:
-        period = _date(row.get("REPORT_DATE"))
+    for row in rows:
+        period = _date(row.get(date_key) if isinstance(row, dict) else None)
         if not period or not period.endswith("12-31"):
             continue
-        eps = _signed_number(row.get("EPSJB"))
+        eps = value_getter(row)
         if eps is None:
             continue
-        years[int(period[:4])] = eps
+        years.setdefault(int(period[:4]), eps)
     return years
 
 
+def parse_annual_eps(payload: dict) -> dict[int, float]:
+    """解析一页东方财富年报基本每股收益。分页由抓取函数翻完。"""
+    result = payload.get("result")
+    if not result or not isinstance(result.get("data"), list):
+        raise ValueError("财务指标缺失，不能假定每股收益")
+    return _annual_eps_from_rows(result["data"], "REPORT_DATE", lambda row: _signed_number(row.get("EPSJB")))
+
+
 def fetch_annual_eps_map(code: str) -> dict[int, float]:
+    """东方财富财务指标。一次要 200 条会返回「服务器繁忙」，改为每页 50 条翻页。"""
     digits = code[2:] if code[:2].lower() in ("sh", "sz", "bj") else code
-    response = requests.get(DIVIDEND_URL, params={
-        "reportName": "RPT_F10_FINANCE_MAINFINADATA", "columns": "ALL", "pageSize": "200",
-        "sortColumns": "REPORT_DATE", "sortTypes": "-1",
-        "filter": f'(SECURITY_CODE="{digits}")'},
-        headers={"User-Agent": "Mozilla/5.0"}, timeout=25)
+    years: dict[int, float] = {}
+    page = 1
+    total_pages = 1
+    while page <= total_pages:
+        response = requests.get(DIVIDEND_URL, params={
+            "reportName": "RPT_F10_FINANCE_MAINFINADATA", "columns": "ALL",
+            "pageSize": str(EASTMONEY_EPS_PAGE_SIZE), "pageNumber": str(page),
+            "sortColumns": "REPORT_DATE", "sortTypes": "-1",
+            "filter": f'(SECURITY_CODE="{digits}")'},
+            headers={"User-Agent": "Mozilla/5.0"}, timeout=25)
+        response.raise_for_status()
+        payload = response.json()
+        if not payload.get("success"):
+            raise ValueError(payload.get("message") or "财务指标缺失，不能假定每股收益")
+        result = payload.get("result") or {}
+        years.update({year: eps for year, eps in parse_annual_eps(payload).items() if year not in years})
+        total_pages = int(result.get("pages") or 1)
+        page += 1
+        if page > 20:
+            break
+    if not years:
+        raise ValueError("财务指标缺失，不能假定每股收益")
+    return years
+
+
+def parse_sina_annual_eps(payload: dict) -> dict[int, float]:
+    """新浪利润表年报基本每股收益。12-31 的累计值就是全年。"""
+    reports = ((payload.get("result") or {}).get("data") or {}).get("report_list")
+    if not isinstance(reports, dict) or not reports:
+        raise ValueError("新浪无年报每股收益")
+    rows = []
+    for period, report in reports.items():
+        values = {item.get("item_field"): item.get("item_value") for item in report.get("data") or []}
+        rows.append({"period": period, "eps": values.get("BASICEPS")})
+    years = _annual_eps_from_rows(rows, "period", lambda row: _signed_number(row.get("eps")))
+    if not years:
+        raise ValueError("新浪无年报每股收益")
+    return years
+
+
+def fetch_sina_annual_eps_map(code: str) -> dict[int, float]:
+    response = requests.get(SINA_FINANCE_URL, params={
+        "paperCode": code, "source": "lrb", "type": "0", "page": "1", "num": "40",
+    }, headers={"User-Agent": "Mozilla/5.0"}, timeout=25)
     response.raise_for_status()
-    return parse_annual_eps(response.json())
+    return parse_sina_annual_eps(response.json())
+
+
+def reconcile_annual_eps(sina: float | None, eastmoney: float | None) -> tuple[float | None, str]:
+    """同一财年两边互核。返回 (采用的每股收益, 说明)。说明为空表示两边一致。"""
+    if sina is not None and eastmoney is not None:
+        if abs(sina - eastmoney) <= EPS_MATCH_TOLERANCE:
+            return sina, ""
+        return None, f"年报每股收益不一致：新浪 {_fmt_eps(sina)}，东方财富 {_fmt_eps(eastmoney)}"
+    if sina is not None:
+        return sina, "仅新浪"
+    if eastmoney is not None:
+        return eastmoney, "仅东方财富"
+    return None, "年报每股收益两边都没取到"
+
+
+def _fmt_eps(value: float) -> str:
+    return f"{value:.4f}".rstrip("0").rstrip(".")
 
 
 def payout_percent(dps: float | None, eps: float | None) -> float | None:

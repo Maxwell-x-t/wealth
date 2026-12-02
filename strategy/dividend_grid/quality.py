@@ -40,22 +40,33 @@ def assess(metrics: Optional[QualityMetrics], cfg: QualityConfig) -> tuple[str, 
 
     eps = metrics.eps
     payout = metrics.payout_ratio
+    if metrics.eps_note.startswith("年报每股收益不一致") or metrics.eps_note == "年报每股收益两边都没取到":
+        return "unknown", metrics.eps_note
 
     if cfg.flag_negative_eps and eps is not None and eps <= 0:
-        return "risk", f"亏损分红(EPS={_fmt_num(eps)})"
+        return "risk", _with_eps_note(f"亏损分红(EPS={_fmt_num(eps)})", metrics.eps_note)
 
     if payout is None or not math.isfinite(payout) or payout < 0:
         return "unknown", "无派息率数据"
 
     if payout > cfg.payout_risk:
-        return "risk", f"派息率{payout:.2f}%>{cfg.payout_risk:.0f}%"
-    if payout >= cfg.payout_warn:
-        return "warn", f"派息率{payout:.2f}%偏高"
-    return "ok", f"派息率{payout:.2f}%"
+        note = f"派息率{payout:.2f}%>{cfg.payout_risk:.0f}%"
+    elif payout >= cfg.payout_warn:
+        note = f"派息率{payout:.2f}%偏高"
+    else:
+        note = f"派息率{payout:.2f}%"
+    flag = "risk" if payout > cfg.payout_risk else "warn" if payout >= cfg.payout_warn else "ok"
+    return flag, _with_eps_note(note, metrics.eps_note)
 
 
 def emoji(flag: str) -> str:
     return FLAG_EMOJI.get(flag, "")
+
+
+def _with_eps_note(note: str, eps_note: str) -> str:
+    if eps_note and eps_note not in note:
+        return f"{note}（{eps_note}）"
+    return note
 
 
 def _fmt_num(x: float) -> str:

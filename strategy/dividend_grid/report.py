@@ -101,6 +101,15 @@ def _average_yield(result: PortfolioResult) -> str:
     return f"{result.avg_yield:.2f}%"
 
 
+def _eps_source_mark(stock) -> str:
+    note = stock.quality_note or ""
+    if "仅新浪" in note:
+        return "（仅新浪）"
+    if "仅东方财富" in note:
+        return "（仅东方财富）"
+    return ""
+
+
 def _quality_cell(d: Decision) -> str:
     """质量列：emoji + 派息率(如有)。"""
     s = d.stock
@@ -275,7 +284,7 @@ def build_dividend_message(result: PortfolioResult) -> tuple[str, str]:
             lines.append(
                 f"> {s.name}({s.code}) {_yield_cell(d)} → {act}"
                 f"（当前 {_fmt(d.current_shares)} 份，目标 {_fmt(d.target_shares)} 份）"
-                f"{_msg_price_txt(d)}"
+                f"{_eps_source_mark(s)}{_msg_price_txt(d)}"
             )
         lines.append("")
     else:
@@ -298,7 +307,7 @@ def build_dividend_message(result: PortfolioResult) -> tuple[str, str]:
         lines.append(
             f"> {q}{s.name} {_yield_cell(d)} · {s.group} · "
             f"当前 {_fmt(d.current_shares)} 份→目标 {_fmt(d.target_shares)} 份 → {act}"
-            f"{_msg_price_txt(d)}"
+            f"{_eps_source_mark(s)}{_msg_price_txt(d)}"
         )
         if "·" in d.band_label or not s.data_available or "基本面退出" in d.band_label:
             lines.append(f"> {d.band_label}")

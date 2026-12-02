@@ -10,7 +10,15 @@ from datetime import date, timedelta
 import pytest
 
 from dividend_grid.datasource import AkShareDataSource
-from dividend_grid.dividends import CALIBER_NAME, fiscal_dividend, parse_annual_eps
+from dividend_grid.dividends import (
+    CALIBER_NAME,
+    fetch_annual_eps_map,
+    fiscal_dividend,
+    parse_annual_eps,
+    parse_sina_annual_eps,
+    reconcile_annual_eps,
+)
+from dividend_grid.grid import GridConfig, decide
 from dividend_grid.quality import QualityConfig, assess
 from dividend_grid.models import Decision, PortfolioResult, Stock
 from dividend_grid.report import _caliber_line, render_table
@@ -164,6 +172,7 @@ def test_jiangzhong_payout_uses_fiscal_eps_not_ttm(monkeypatch):
     ]
     monkeypatch.setattr("dividend_grid.datasource.fetch_dividend_records", lambda _: records)
     monkeypatch.setattr("dividend_grid.datasource.fetch_annual_eps_map", lambda _: {2025: 1.43})
+    monkeypatch.setattr("dividend_grid.datasource.fetch_sina_annual_eps_map", lambda _: {2025: 1.43})
     source = AkShareDataSource()
     source._cache["sh600750"] = {
         "现价": 22.26, "市盈率(TTM)": 16.16, "每股收益": 1.3774752475247525,
@@ -174,6 +183,85 @@ def test_jiangzhong_payout_uses_fiscal_eps_not_ttm(monkeypatch):
     assert metrics.eps == pytest.approx(1.43)
     assert metrics.payout_ratio == pytest.approx(1.38 / 1.43 * 100)
     assert assess(metrics, QualityConfig()) == ("warn", "派息率96.50%偏高")
+
+
+def test_reconcile_annual_eps_accepts_close_values_and_names_the_survivor():
+    assert reconcile_annual_eps(2.8283, 2.83) == (2.8283, "")
+    assert reconcile_annual_eps(2.8283, None) == (2.8283, "仅新浪")
+    assert reconcile_annual_eps(None, 2.8283) == (2.8283, "仅东方财富")
+    eps, note = reconcile_annual_eps(2.80, 2.90)
+    assert eps is None
+    assert note == "年报每股收益不一致：新浪 2.8，东方财富 2.9"
+    assert reconcile_annual_eps(None, None)[1] == "年报每股收益两边都没取到"
+
+
+def test_parse_sina_annual_eps_uses_year_end_basic_eps():
+    years = parse_sina_annual_eps({"result": {"data": {"report_list": {
+        "20250930": {"data": [{"item_field": "BASICEPS", "item_value": "2.0178"}]},
+        "20251231": {"data": [{"item_field": "BASICEPS", "item_value": "2.8283"}]},
+    }}}})
+    assert years == {2025: 2.8283}
+
+
+def test_eastmoney_eps_pages_through_server_page_limit(monkeypatch):
+    pages = {
+        "1": {"success": True, "result": {"pages": 2, "data": [
+            {"REPORT_DATE": "2025-12-31", "EPSJB": 2.8283},
+        ]}},
+        "2": {"success": True, "result": {"pages": 2, "data": [
+            {"REPORT_DATE": "2010-12-31", "EPSJB": 0.1},
+        ]}},
+    }
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.payload
+
+    def fake_get(url, params=None, headers=None, timeout=None):
+        assert params["pageSize"] == "50"
+        return Response(pages[params["pageNumber"]])
+
+    monkeypatch.setattr("dividend_grid.dividends.requests.get", fake_get)
+    assert fetch_annual_eps_map("sh600096") == {2025: 2.8283, 2010: 0.1}
+
+
+def test_conflicting_eps_pauses_buy(monkeypatch):
+    records = [rec("2025-12-31", "2026-04-01", "2026-04-10", 1.38)]
+    monkeypatch.setattr("dividend_grid.datasource.fetch_dividend_records", lambda _: records)
+    monkeypatch.setattr("dividend_grid.datasource.fetch_annual_eps_map", lambda _: {2025: 2.90})
+    monkeypatch.setattr("dividend_grid.datasource.fetch_sina_annual_eps_map", lambda _: {2025: 2.80})
+    source = AkShareDataSource()
+    source._cache["sh600096"] = {"现价": 25, "每股收益": 1.5, "股息(TTM)": 1.2, "_source": "tencent"}
+    metrics = source.get_quality("sh600096")
+    flag, note = assess(metrics, QualityConfig())
+    assert flag == "unknown"
+    assert "2.8" in note and "2.9" in note
+    stock = Stock("sh600096", "云天化", 5.5, quality_flag=flag, quality_note=note)
+    decision = decide(stock, 1, GridConfig(veto_buy_on_unknown=True))
+    assert decision.action == "HOLD"
+    assert "暂停买入" in decision.band_label
+    assert "不一致" in decision.band_label
+
+
+def test_single_source_eps_still_allows_buy_and_marks_the_source(monkeypatch):
+    records = [rec("2025-12-31", "2026-04-01", "2026-04-10", 1.0)]
+    monkeypatch.setattr("dividend_grid.datasource.fetch_dividend_records", lambda _: records)
+    monkeypatch.setattr("dividend_grid.datasource.fetch_annual_eps_map", lambda _: (_ for _ in ()).throw(RuntimeError("busy")))
+    monkeypatch.setattr("dividend_grid.datasource.fetch_sina_annual_eps_map", lambda _: {2025: 2.0})
+    source = AkShareDataSource()
+    source._cache["sh600096"] = {"现价": 20, "每股收益": 1.2, "_source": "tencent"}
+    metrics = source.get_quality("sh600096")
+    assert metrics.eps == pytest.approx(2.0)
+    assert metrics.payout_ratio == pytest.approx(50.0)
+    flag, note = assess(metrics, QualityConfig())
+    assert flag == "ok"
+    assert note == "派息率50.00%（仅新浪）"
 
 
 def _stock(name, year, dps, **kw):
