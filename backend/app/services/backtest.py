@@ -22,6 +22,7 @@ from app.services.dca_ma_factor import (
     window_weeks_from_days,
 )
 from app.services.dca_crisis_boost import (
+    CRISIS_LOOKBACK_DAYS,
     max_index_drawdown_pct,
     resolve_crisis_boost,
 )
@@ -42,7 +43,6 @@ PriceCadence = Literal["daily", "weekly", "monthly"]
 
 VIX_TOTAL_MIN_FACTOR = 0.7
 VIX_TOTAL_MAX_FACTOR = 1.4
-CRISIS_LOOKBACK_DAYS = 365
 
 
 def _median_gap_days(series: Dict[date, float]) -> float:
@@ -534,16 +534,16 @@ def build_historical_backtest(
         },
         "dca_vix": {
             "enabled": vix_enabled,
-            "mode": "crisis_and",
-            "vix_gate": 25.0,
+            "mode": "drawdown",
+            "vix_gate": 35.0,
             "drawdown_gate": 20.0,
             "lookback_days": CRISIS_LOOKBACK_DAYS,
             "extra_cny": round(crisis_extra_total["CNY"], 2),
             "extra_usd": round(crisis_extra_total["USD"], 2),
             "annual_cap_pct": annual_cap_pct,
-            "single_max_multiplier": 1.0,
-            "thresholds": [25.0, 35.0],
-            "multipliers": [0.25, 0.4, 0.5, 0.75, 1.0],
+            "single_max_multiplier": 2.0,
+            "thresholds": [20.0, 30.0, 40.0],
+            "multipliers": [0.5, 1.0, 1.5, 2.0],
             "total_min_factor": VIX_TOTAL_MIN_FACTOR,
             "total_max_factor": VIX_TOTAL_MAX_FACTOR,
         },

@@ -882,7 +882,7 @@ def _compute_dca_category_weights(
     category_allocations: list[dict],
 ) -> tuple[dict[str, float], dict[str, float], bool, Optional[str]]:
     """按全仓偏离度计算定投大类权重；超阈值时 100% 投偏离最大的一类。"""
-    threshold = float(config.get("plan_rebalance_threshold", 5))
+    threshold = float(config.get("plan_rebalance_threshold", 15))
     default_weights = _default_dca_category_weights(config, "mainland")
     gap_by_category = {item["category"]: float(item["gap_pct"]) for item in category_allocations}
 
@@ -985,7 +985,6 @@ def _generate_account_plans(
     boost_note: Optional[str] = None,
     tilt_note: Optional[str] = None,
     tilt_target_category: Optional[str] = None,
-    ma_factors: Optional[dict] = None,
 ) -> List[dict]:
     account_name = settings["account"]
     plan_start = settings["plan_start"]
@@ -1040,14 +1039,6 @@ def _generate_account_plans(
                 weekly_base = base_monthly_amount / weekly_divisor
                 weekly_boost = month_boost / weekly_divisor if month_boost > 0 else 0.0
                 show_boost_note = bool(boost_note and week_index == 1 and month_boost > 0)
-                month_ma = ma_factors if (ma_factors and is_current_month) else None
-
-                def _ma_for(category: str) -> Tuple[float, Optional[str]]:
-                    if not month_ma:
-                        return 1.0, None
-                    info = month_ma.get(category) or {}
-                    factor = info.get("factor", 1.0) or 1.0
-                    return factor, info.get("note")
 
                 if rebalance_enabled:
                     active_weights = category_weights if using_rebalance else default_weights
@@ -1057,9 +1048,7 @@ def _generate_account_plans(
                             continue
                         base_portion = weekly_base * cat_fraction
                         boost_portion = weekly_boost * cat_fraction
-                        ma_factor, ma_note = _ma_for(category)
-                        ma_active = abs(ma_factor - 1.0) > 1e-6
-                        amount = base_portion * ma_factor + boost_portion
+                        amount = base_portion + boost_portion
 
                         note_parts: List[str] = []
                         if using_rebalance:
@@ -1072,14 +1061,10 @@ def _generate_account_plans(
                             )
                             if gap_note:
                                 note_parts.append(gap_note)
-                        if ma_active and ma_note and week_index == 1:
-                            note_parts.append(ma_note)
                         note = "；".join(note_parts) if note_parts else None
 
                         if using_rebalance:
                             base_display = weekly_base * default_weights.get(category, 0)
-                        elif ma_active:
-                            base_display = base_portion
                         else:
                             base_display = None
 
@@ -1103,10 +1088,7 @@ def _generate_account_plans(
                             continue
                         base_portion = weekly_base * cat_fraction
                         boost_portion = weekly_boost * cat_fraction
-                        ma_factor, ma_note = _ma_for(category)
-                        ma_active = abs(ma_factor - 1.0) > 1e-6
-                        amount = base_portion * ma_factor + boost_portion
-                        note = ma_note if (ma_active and week_index == 1) else None
+                        amount = base_portion + boost_portion
                         _append_plan_item(
                             items,
                             plan_day,
@@ -1115,8 +1097,7 @@ def _generate_account_plans(
                             category,
                             amount,
                             week_index,
-                            base_amount_cny=base_portion if ma_active else None,
-                            adjustment_note=note,
+                            dca_boost_cny=boost_portion if boost_portion > 0 else None,
                         )
             else:
                 for category, cat_pct in (("nasdaq", nasdaq_pct), ("sp500", sp500_pct)):
@@ -1307,7 +1288,7 @@ def generate_investment_plans(
     items: List[dict] = []
 
     rebalance_enabled = _is_truthy_config(config.get("plan_rebalance_enabled", "1"))
-    rebalance_threshold = float(config.get("plan_rebalance_threshold", 5))
+    rebalance_threshold = float(config.get("plan_rebalance_threshold", 15))
     metrics = None
     if rebalance_enabled and metrics_for_rebalance:
         from app.services.returns import compute_dashboard_metrics
@@ -1332,10 +1313,8 @@ def generate_investment_plans(
                     break
 
     from app.services.dca_drawdown import compute_drawdown_boost
-    from app.services.dca_ma_factor import resolve_current_month_factors
 
     today = date.today()
-    ma_factors = resolve_current_month_factors(config, today)
     account_boost_map: dict[str, float] = {}
     unified_settings = account_settings["大陆"]
     month_index = month_index_for_date(unified_settings["plan_start"], today)
@@ -1403,7 +1382,6 @@ def generate_investment_plans(
                 boost_note=boost_info.get("note"),
                 tilt_note=account_tilt_note,
                 tilt_target_category=account_tilt_target,
-                ma_factors=ma_factors,
             )
         )
 

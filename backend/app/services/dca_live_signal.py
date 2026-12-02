@@ -17,7 +17,13 @@ from app.services.dca_ma_factor import (
     live_category_ma_factor,
     resolve_ma_settings,
 )
-from app.services.dca_crisis_boost import max_index_drawdown_pct, resolve_crisis_boost
+from app.services.dca_crisis_boost import (
+    CRISIS_LOOKBACK_DAYS,
+    crisis_cash_ceiling,
+    crisis_reason,
+    max_index_drawdown_pct,
+    resolve_crisis_boost,
+)
 from app.services.dca_drawdown import estimate_annual_crisis_used_cny
 from app.services.dca_schedule_core import dca_amount_for_month
 from app.services.holdings import CATEGORY_LABELS
@@ -32,9 +38,6 @@ from app.services.investment_plan import generate_investment_plans
 from app.services.market_data import fetch_yahoo_index_quote
 
 MAINLAND_ACCOUNT = "大陆"
-EXECUTE_FACTOR_THRESHOLD = 1.05
-DEFER_FACTOR_THRESHOLD = 0.90
-EARLY_FACTOR_THRESHOLD = 1.10
 
 
 def _category_label(category: str) -> str:
@@ -95,63 +98,24 @@ def _today_mainland_items(plans: List[dict], today: date) -> List[dict]:
     ]
 
 
-def _suggest_action(
-    has_today_plan: bool,
-    avg_effective_factor: float,
-    market_open: bool,
-) -> dict:
+def _suggest_action(has_today_plan: bool, market_open: bool) -> dict:
     if not market_open:
         return {
             "code": "market_closed",
             "label": "非交易时段",
             "summary": "大陆 ETF 收盘后仅展示参考信号，下一交易日再关注提醒。",
         }
-
-    if avg_effective_factor >= EARLY_FACTOR_THRESHOLD and not has_today_plan:
-        return {
-            "code": "early",
-            "label": "可提前执行",
-            "summary": "因子偏友好，本月仍有预算，可考虑提前买入大陆 ETF。",
-        }
-    if avg_effective_factor >= EXECUTE_FACTOR_THRESHOLD:
+    if has_today_plan:
         return {
             "code": "execute",
-            "label": "建议执行",
-            "summary": "因子偏友好，适合按建议金额买入（今日有计划则优先执行计划）。",
-        }
-    if has_today_plan and avg_effective_factor < DEFER_FACTOR_THRESHOLD:
-        return {
-            "code": "defer",
-            "label": "建议暂缓",
-            "summary": "指数偏贵，今日原计划可暂缓，等待更优价位。",
+            "label": "按计划执行",
+            "summary": "基础定投按原金额执行，均线偏离不改变金额。",
         }
     return {
         "code": "neutral",
-        "label": "观望",
-        "summary": "因子中性，可按原计划执行，也可继续观望。",
+        "label": "无今日计划",
+        "summary": "今日没有待执行的定投。",
     }
-
-
-def _notification_hint(action_code: str, avg_factor: float) -> Optional[dict]:
-    if action_code == "execute":
-        return {
-            "level": "positive",
-            "title": "定投信号：建议执行",
-            "body": f"大陆 ETF 因子 ×{avg_factor:.2f}，适合买入。",
-        }
-    if action_code == "early":
-        return {
-            "level": "positive",
-            "title": "定投信号：可提前执行",
-            "body": f"大陆 ETF 因子 ×{avg_factor:.2f}，本月预算内可择机买入。",
-        }
-    if action_code == "defer":
-        return {
-            "level": "warning",
-            "title": "定投信号：建议暂缓",
-            "body": f"大陆 ETF 因子 ×{avg_factor:.2f}，今日可暂缓执行。",
-        }
-    return None
 
 
 def build_dca_live_signal(db: Session, config: dict) -> dict:
@@ -203,7 +167,7 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
         quote_sources[symbol] = "local_monthly"
 
     # 盘中 MA 不再乘 VIX；危机加仓单独追加预算
-    lookback_days = int(float(config.get("dca_boost_lookback_days", 365)))
+    lookback_days = int(float(config.get("dca_boost_lookback_days", CRISIS_LOOKBACK_DAYS)))
     dd_pct, dd_cat = max_index_drawdown_pct(
         nasdaq_daily or {},
         sp500_daily or {},
@@ -227,24 +191,24 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
     boost_enabled = str(config.get("dca_boost_enabled", "1")) in ("1", "true", "True")
     cash_available = max(float(config.get("dca_boost_cash_available", 0) or 0), 0.0)
     monthly_cap = max(float(config.get("dca_boost_monthly_cap", 30000) or 0), 0.0)
+    annual_remaining = float(crisis.get("annual_remaining_amount") or 0)
     applied_extra = float(crisis["extra_amount"])
-    if not boost_enabled or cash_available <= 0:
+    if not boost_enabled:
         applied_extra = 0.0
     else:
-        applied_extra = min(applied_extra, cash_available)
+        applied_extra = min(applied_extra, crisis_cash_ceiling(cash_available, annual_remaining))
         if monthly_cap > 0:
             applied_extra = min(applied_extra, monthly_cap)
     crisis["extra_amount"] = round(applied_extra, 2)
     crisis["triggered"] = applied_extra > 0
     if crisis["triggered"]:
+        reason = crisis_reason(vix_level, dd_pct, float(crisis["multiplier"]))
         crisis["note"] = (
             f"危机加仓 ×{crisis['multiplier']:.2f}"
-            f"（VIX {vix_level:.1f} ∧ 回撤 {dd_pct:.1f}%）"
+            f"（{reason}）"
             f" +{applied_extra:,.2f}"
         )
-    elif boost_enabled and cash_available <= 0 and crisis["multiplier"] > 0:
-        crisis["note"] = "危机条件已满足，但未配置可用现金"
-    elif crisis["annual_cap_reached"] and crisis["multiplier"] > 0:
+    elif boost_enabled and crisis["annual_cap_reached"] and crisis["multiplier"] > 0:
         crisis["note"] = "危机条件已满足，但年度加仓额度已用完"
 
     categories = []
@@ -298,20 +262,18 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
         action = {
             "code": "execute",
             "label": "危机加仓",
-            "summary": crisis["note"] or "高 VIX 且大回撤，建议追加预算买入。",
+            "summary": crisis["note"] or "回撤达到加仓档，建议追加预算买入。",
         }
     else:
-        action = _suggest_action(has_today_plan, avg_effective, market["open"])
+        action = _suggest_action(has_today_plan, market["open"])
 
     suggestions: List[dict] = []
     crisis_extra = float(crisis["extra_amount"])
     for item in today_items:
-        cat_info = next((row for row in categories if row["category"] == item["category"]), None)
-        ma_factor = float(cat_info["ma_factor"]) if cat_info else 1.0
         base_amount = _plan_amount(item)
         share = base_amount / crisis_base if crisis_base > 0 else 0.0
         extra = round(crisis_extra * share, 2)
-        suggested = round(base_amount * ma_factor + extra, 2)
+        suggested = round(base_amount + extra, 2)
         suggestions.append(
             {
                 "plan_date": item["plan_date"],
@@ -322,43 +284,19 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
                 "planned_amount_cny": round(base_amount, 2),
                 "suggested_amount_cny": suggested,
                 "crisis_extra_cny": extra,
-                "effective_factor": round(ma_factor, 4),
+                "effective_factor": 1.0,
                 "status": item.get("status"),
             }
         )
 
-    if not suggestions and in_dca_phase and month_stats["month_remaining_cny"] > 0 and market["open"]:
-        per_category = month_stats["month_remaining_cny"] / max(len([c for c in categories if not c.get("error")]), 1)
-        for row in categories:
-            if row.get("error"):
-                continue
-            ma_factor = float(row["ma_factor"])
-            if ma_factor < EXECUTE_FACTOR_THRESHOLD and not crisis["triggered"]:
-                continue
-            extra = round(crisis_extra / max(len(categories), 1), 2) if crisis["triggered"] else 0.0
-            suggestions.append(
-                {
-                    "plan_date": today,
-                    "phase": "dca",
-                    "category": row["category"],
-                    "category_label": row["category_label"],
-                    "target_label": f"{MAINLAND_ACCOUNT} · {row['category_label']}",
-                    "planned_amount_cny": round(per_category, 2),
-                    "suggested_amount_cny": round(per_category * ma_factor + extra, 2),
-                    "crisis_extra_cny": extra,
-                    "effective_factor": round(ma_factor, 4),
-                    "status": "signal_only",
-                }
-            )
-
     suggested_total = round(sum(item["suggested_amount_cny"] for item in suggestions), 2)
 
-    notify = _notification_hint(action["code"], avg_effective)
+    notify = None
     if crisis["triggered"] and market["open"]:
         notify = {
             "level": "positive",
             "title": "定投信号：危机加仓",
-            "body": crisis["note"] or f"VIX∧回撤触发，建议追加约 ¥{crisis_extra:,.0f}",
+            "body": crisis["note"] or f"回撤达到加仓档，建议追加约 ¥{crisis_extra:,.0f}",
         }
 
     return {
@@ -399,5 +337,5 @@ def build_dca_live_signal(db: Session, config: dict) -> dict:
         "avg_effective_factor": round(avg_effective, 4),
         "action": action,
         "notification": notify,
-        "disclaimer": "信号基于 ^IXIC/^GSPC 与 VIX；危机加仓需 VIX≥25 且回撤≥20%。实际买卖以大陆 ETF 行情与溢价为准。",
+        "disclaimer": "基础定投按计划金额执行。危机加仓看三年高点回撤：20/30/40% 对应 ×0.5/1/1.5，回撤≥40% 且 VIX≥35 时 ×2。",
     }

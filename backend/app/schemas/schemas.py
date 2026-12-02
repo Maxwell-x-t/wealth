@@ -165,7 +165,7 @@ class AllocationTarget(BaseModel):
     sync_enabled: bool = False
     sync_interval_hours: int = 24
     plan_rebalance_enabled: bool = True
-    plan_rebalance_threshold: float = 5
+    plan_rebalance_threshold: float = 15
     dca_boost_enabled: bool = True
     dca_boost_20_pct_amount: float = 10000
     dca_boost_30_pct_amount: float = 20000
@@ -173,7 +173,7 @@ class AllocationTarget(BaseModel):
     dca_boost_monthly_cap: float = 30000
     dca_boost_annual_cap_pct: float = 50
     dca_boost_cash_available: float = 0
-    dca_boost_lookback_days: int = 365
+    dca_boost_lookback_days: int = 1095
     dca_ma_enabled: bool = False
     dca_ma_window_days: int = 200
     dca_ma_min_factor: float = 0.7
@@ -339,7 +339,7 @@ class InvestmentPlanItem(BaseModel):
 
 class DcaBoostStatus(BaseModel):
     enabled: bool = False
-    mode: str = "crisis_and"
+    mode: str = "drawdown"
     tier: Optional[int] = None
     tier_amount: float = 0
     applied_amount: float = 0
@@ -755,10 +755,10 @@ class BacktestMaCenterVariant(BaseModel):
 
 class BacktestVixSettings(BaseModel):
     enabled: bool = False
-    mode: str = "crisis_and"
-    vix_gate: float = 25.0
+    mode: str = "drawdown"
+    vix_gate: float = 35.0
     drawdown_gate: float = 20.0
-    lookback_days: int = 365
+    lookback_days: int = 1095
     extra_cny: float = 0
     extra_usd: float = 0
     annual_cap_pct: float = 50

@@ -653,7 +653,7 @@ const displaySummaries = computed(() => {
       <div v-if="vixComparisonChartOption" class="panel" style="margin-bottom: 16px">
         <h3>危机加仓对比（{{ compareCurrency }}）</h3>
         <p class="hint-text" style="margin-top: 0; margin-bottom: 12px">
-          MA(8) 关危机加仓 vs 开危机加仓：需 <b>VIX≥25 且指数回撤≥20%</b> 才追加预算（倍数×当次定投，不走 MA 池）。回撤 20/30/40% × VIX 25–35 / ≥35 → ×0.25/0.4/0.5/0.75/0.75/1.0；单次最多 ×1.0，年度上限为常规定投的 50%。
+          关危机加仓 vs 开危机加仓：相对三年高点回撤 20/30/40% 追加 ×0.5/1/1.5，回撤≥40% 且 VIX≥35 时 ×2。单次最多 ×2，年度上限为常规定投的 50%。
         </p>
         <VChart :option="vixComparisonChartOption" autoresize style="height: 360px" />
         <div v-if="vixCompareRows.length" class="vix-compare-grid">

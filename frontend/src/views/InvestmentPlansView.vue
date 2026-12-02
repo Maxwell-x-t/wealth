@@ -561,11 +561,12 @@ function accountBuildingSub(summary) {
           <div v-for="cat in liveSignal.categories" :key="cat.category" class="live-signal-metric">
             <div class="metric-label">{{ cat.category_label }}</div>
             <div class="metric-value-sm">
-              ×{{ cat.effective_factor.toFixed(2) }}
-              <span v-if="cat.deviation_pct != null" class="metric-sub">
-                （{{ cat.deviation_pct >= 0 ? '+' : '' }}{{ cat.deviation_pct.toFixed(1) }}%）
-              </span>
+              <template v-if="cat.deviation_pct != null">
+                {{ cat.deviation_pct >= 0 ? '+' : '' }}{{ cat.deviation_pct.toFixed(1) }}%
+              </template>
+              <template v-else>—</template>
             </div>
+            <div class="metric-sub">相对均线，不改变金额</div>
             <div v-if="cat.live_price != null" class="metric-sub">指数 {{ cat.live_price }}</div>
             <div v-else-if="cat.error" class="metric-sub error-text">{{ cat.error }}</div>
           </div>
@@ -631,7 +632,6 @@ function accountBuildingSub(summary) {
           </div>
           <div v-if="liveSignal.suggested_total_cny > 0" class="metric-sub" style="margin-top: 8px">
             合计建议 {{ formatMoney(liveSignal.suggested_total_cny, 'CNY') }}
-            · 综合因子 ×{{ liveSignal.avg_effective_factor.toFixed(2) }}
           </div>
         </div>
 
@@ -707,8 +707,8 @@ function accountBuildingSub(summary) {
           class="metric-sub"
           style="margin-top: 4px"
         >
-          {{ ma.category_label }}均线因子 ×{{ ma.factor.toFixed(2) }}（相对均线
-          {{ ma.deviation_pct >= 0 ? '+' : '' }}{{ ma.deviation_pct?.toFixed(1) }}%）
+          {{ ma.category_label }}相对均线
+          {{ ma.deviation_pct >= 0 ? '+' : '' }}{{ ma.deviation_pct?.toFixed(1) }}%（不改变定投金额）
         </div>
       </div>
 

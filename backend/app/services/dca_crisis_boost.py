@@ -1,9 +1,7 @@
-"""危机加仓：高 VIX ∧ 大回撤 → 直接追加预算（不走 MA 池）。
+"""危机加仓：指数相对三年高点回撤达到档位时追加预算。
 
-触发（与）：
-- VIX >= 25
-- 指数回撤 >= 20%（相对 lookback 内高点）
-
+回撤 20/30/40% → ×0.5 / ×1.0 / ×1.5。
+只有回撤已到 40% 且 VIX≥35 时，倍数再升到 ×2.0。
 额外预算 = 倍数 × 当次定投额，并受年度上限约束。
 """
 
@@ -12,16 +10,18 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Dict, Optional, Tuple
 
-# 回撤档 → (VIX 25–35 倍数, VIX ≥35 倍数)
-CRISIS_MULT_TABLE: Tuple[Tuple[float, float, float], ...] = (
-    (40.0, 0.75, 1.0),
-    (30.0, 0.5, 0.75),
-    (20.0, 0.25, 0.4),
+# 回撤档 → 倍数。VIX 不作为入场条件。
+CRISIS_MULT_TABLE: Tuple[Tuple[float, float], ...] = (
+    (40.0, 1.5),
+    (30.0, 1.0),
+    (20.0, 0.5),
 )
 
-VIX_GATE = 25.0
-VIX_SEVERE = 35.0
-MAX_SINGLE_MULTIPLIER = 1.0
+CRISIS_LOOKBACK_DAYS = 1095
+VIX_DEEP_DRAWDOWN = 40.0
+VIX_DEEP_LEVEL = 35.0
+VIX_DEEP_MULTIPLIER = 2.0
+MAX_SINGLE_MULTIPLIER = 2.0
 
 
 def index_drawdown_pct(
@@ -49,16 +49,45 @@ def index_drawdown_pct(
 
 
 def crisis_multiplier(vix_level: Optional[float], drawdown_pct: Optional[float]) -> float:
-    """返回危机加仓倍数；不满足与条件时为 0。"""
-    if vix_level is None or drawdown_pct is None:
+    """按回撤档返回倍数。深度回撤同时 VIX≥35 时升到 ×2。"""
+    if drawdown_pct is None:
         return 0.0
-    if vix_level < VIX_GATE or drawdown_pct < 20.0:
-        return 0.0
-    severe = vix_level >= VIX_SEVERE
-    for threshold, mild_mult, severe_mult in CRISIS_MULT_TABLE:
+    multiplier = 0.0
+    for threshold, value in CRISIS_MULT_TABLE:
         if drawdown_pct >= threshold:
-            return severe_mult if severe else mild_mult
-    return 0.0
+            multiplier = value
+            break
+    if (
+        multiplier > 0
+        and drawdown_pct >= VIX_DEEP_DRAWDOWN
+        and vix_level is not None
+        and vix_level >= VIX_DEEP_LEVEL
+    ):
+        multiplier = VIX_DEEP_MULTIPLIER
+    return min(multiplier, MAX_SINGLE_MULTIPLIER)
+
+
+def crisis_cash_ceiling(cash_available: float, annual_remaining: float) -> float:
+    """未填写可用现金时，用本年度剩余额度作为已预留现金。"""
+    remaining = max(float(annual_remaining), 0.0)
+    cash = max(float(cash_available), 0.0)
+    if cash <= 0:
+        return remaining
+    return min(cash, remaining)
+
+
+def crisis_reason(vix_level: Optional[float], drawdown_pct: Optional[float], multiplier: float) -> str:
+    if drawdown_pct is None:
+        return "回撤未知"
+    text = f"回撤 {drawdown_pct:.1f}%"
+    if (
+        multiplier >= VIX_DEEP_MULTIPLIER
+        and drawdown_pct >= VIX_DEEP_DRAWDOWN
+        and vix_level is not None
+        and vix_level >= VIX_DEEP_LEVEL
+    ):
+        return f"{text} 且 VIX {vix_level:.1f}"
+    return text
 
 
 def resolve_crisis_boost(
@@ -80,7 +109,7 @@ def resolve_crisis_boost(
     extra = round(extra, 2)
     tier = None
     if drawdown_pct is not None:
-        for threshold, _, _ in CRISIS_MULT_TABLE:
+        for threshold, _value in CRISIS_MULT_TABLE:
             if drawdown_pct >= threshold:
                 tier = int(threshold)
                 break

@@ -36,7 +36,7 @@ DEFAULT_CONFIG = {
     "sync_enabled": "0",
     "sync_interval_hours": "24",
     "plan_rebalance_enabled": "1",
-    "plan_rebalance_threshold": "5",
+    "plan_rebalance_threshold": "15",
     "dca_boost_enabled": "1",
     "dca_boost_20_pct_amount": "10000",
     "dca_boost_30_pct_amount": "20000",
@@ -44,7 +44,7 @@ DEFAULT_CONFIG = {
     "dca_boost_monthly_cap": "30000",
     "dca_boost_annual_cap_pct": "50",
     "dca_boost_cash_available": "0",
-    "dca_boost_lookback_days": "365",
+    "dca_boost_lookback_days": "1095",
     "dca_ma_enabled": "0",
     "dca_ma_window_days": "200",
     "dca_ma_min_factor": "0.7",
@@ -64,14 +64,25 @@ def get_config_map(db: Session) -> dict[str, str]:
     return config
 
 
+_LEGACY_CONFIG = {
+    "plan_rebalance_threshold": ({"5", "5.0"}, "15"),
+    "dca_boost_lookback_days": ({"365", "365.0"}, "1095"),
+}
+
+
 def ensure_default_config(db: Session) -> None:
-    existing = {row.key for row in db.query(AppConfig).all()}
-    added = False
+    rows = {row.key: row for row in db.query(AppConfig).all()}
+    changed = False
     for key, value in DEFAULT_CONFIG.items():
-        if key not in existing:
+        if key not in rows:
             db.add(AppConfig(key=key, value=str(value)))
-            added = True
-    if added:
+            changed = True
+    for key, (old_values, new_value) in _LEGACY_CONFIG.items():
+        row = rows.get(key)
+        if row and str(row.value) in old_values:
+            row.value = new_value
+            changed = True
+    if changed:
         db.commit()
 
 

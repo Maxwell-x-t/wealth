@@ -13,6 +13,9 @@ from app.services.account_plan import (
     resolve_unified_plan_settings,
 )
 from app.services.dca_crisis_boost import (
+    CRISIS_LOOKBACK_DAYS,
+    crisis_cash_ceiling,
+    crisis_reason,
     index_drawdown_pct,
     resolve_crisis_boost,
 )
@@ -158,21 +161,21 @@ def compute_drawdown_boost(
     as_of: Optional[date] = None,
     base_amount_cny: float = 0.0,
 ) -> dict:
-    """危机加仓（合并原跌幅加仓）：VIX≥25 且回撤≥20% → 倍数×当月定投。
+    """危机加仓：回撤达档则按倍数追加当月定投。
 
     base_amount_cny：当月统一定投额（人民币）；若为 0 则仅返回状态不落金额。
-    仍受可用现金与月度上限约束。
+    未填写可用现金时，使用本年度剩余额度。
     """
     as_of = as_of or date.today()
     cash_available = float(config.get("dca_boost_cash_available", 0) or 0)
-    lookback_days = int(float(config.get("dca_boost_lookback_days", 365)))
+    lookback_days = int(float(config.get("dca_boost_lookback_days", CRISIS_LOOKBACK_DAYS)))
     annual_cap_pct = max(float(config.get("dca_boost_annual_cap_pct", 50)), 0.0)
     annual_cap_amount = _annual_dca_budget_cny(config, as_of.year) * annual_cap_pct / 100
     annual_used_amount = estimate_annual_crisis_used_cny(db, config, as_of)
 
     result = {
         "enabled": _is_truthy_config(config.get("dca_boost_enabled", "1")),
-        "mode": "crisis_and",
+        "mode": "drawdown",
         "tier": None,
         "tier_amount": 0.0,
         "applied_amount": 0.0,
@@ -257,24 +260,13 @@ def compute_drawdown_boost(
                 f"危机条件已满足，但年度加仓额度已用完"
                 f"（上限 ¥{annual_cap_amount:,.0f}）"
             )
-        elif max_dd >= 20 and (vix_level is None or vix_level < 25):
-            label = CATEGORY_LABELS.get(trigger_category, trigger_category)
-            vix_txt = f"{vix_level:.1f}" if vix_level is not None else "未知"
-            result["note"] = (
-                f"{label}回撤 {max_dd:.1f}% 但 VIX={vix_txt}<25，未触发危机加仓"
-            )
         return result
 
-    if cash_available <= 0:
-        label = CATEGORY_LABELS.get(trigger_category, trigger_category)
-        result["note"] = (
-            f"建议危机加仓 ¥{crisis['extra_amount']:,.0f}"
-            f"（{label}回撤 {max_dd:.1f}% ∧ VIX {vix_level:.1f}，×{crisis['multiplier']:.2f}），"
-            f"请填写可用现金"
-        )
-        return result
-
-    applied = min(crisis["extra_amount"], cash_available)
+    cash_ceiling = crisis_cash_ceiling(
+        cash_available,
+        float(crisis["annual_remaining_amount"] or 0),
+    )
+    applied = min(crisis["extra_amount"], cash_ceiling)
     cap = float(config.get("dca_boost_monthly_cap", 30000))
     if cap > 0:
         applied = min(applied, cap)
@@ -286,9 +278,10 @@ def compute_drawdown_boost(
 
     if applied > 0:
         label = CATEGORY_LABELS.get(trigger_category, trigger_category)
+        reason = crisis_reason(vix_level, max_dd, float(crisis["multiplier"]))
         result["note"] = (
             f"危机加仓 +¥{applied:,.0f}"
-            f"（{label}回撤 {max_dd:.1f}% ∧ VIX {vix_level:.1f}，×{crisis['multiplier']:.2f}；"
+            f"（{label}{reason}，×{crisis['multiplier']:.2f}；"
             f"年度上限 ¥{annual_cap_amount:,.0f}）"
         )
     return result

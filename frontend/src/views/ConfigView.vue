@@ -80,7 +80,7 @@ const form = reactive({
   sync_enabled: false,
   sync_interval_hours: 24,
   plan_rebalance_enabled: true,
-  plan_rebalance_threshold: 5,
+  plan_rebalance_threshold: 15,
   dca_boost_enabled: true,
   dca_boost_20_pct_amount: 10000,
   dca_boost_30_pct_amount: 20000,
@@ -88,7 +88,7 @@ const form = reactive({
   dca_boost_monthly_cap: 30000,
   dca_boost_annual_cap_pct: 50,
   dca_boost_cash_available: 0,
-  dca_boost_lookback_days: 365,
+  dca_boost_lookback_days: 1095,
   dca_ma_enabled: false,
   dca_ma_window_days: 200,
   dca_ma_min_factor: 0.7,
@@ -442,7 +442,7 @@ async function handleRefreshIndexData() {
           Trade25 等不可碎股时：香港计划金额逐期入池，达「股价×(1+缓冲)」后标为可买入，建议 floor(池/股价) 股，手动下单。
         </p>
 
-        <NDivider title-placement="left">危机加仓（VIX ∧ 回撤）</NDivider>
+        <NDivider title-placement="left">危机加仓（回撤）</NDivider>
         <NFormItem label="启用危机加仓">
           <NSwitch v-model:value="form.dca_boost_enabled" />
         </NFormItem>
@@ -462,13 +462,12 @@ async function handleRefreshIndexData() {
           <NInputNumber v-model:value="form.dca_boost_cash_available" :min="0" style="width: 100%" />
         </NFormItem>
         <NFormItem label="高点回看（天）">
-          <NInputNumber v-model:value="form.dca_boost_lookback_days" :min="30" :max="1095" style="width: 100%" />
+          <NInputNumber v-model:value="form.dca_boost_lookback_days" :min="30" :max="1825" style="width: 100%" />
         </NFormItem>
         <p class="hint-text">
-          需同时满足 VIX≥25 且指数回撤≥20% 才追加预算；额外 = 倍数 × 当次定投（不走 MA 池）。
-          回撤 20/30/40% × VIX 25–35 / ≥35 → ×0.25 / ×0.4 / ×0.5 / ×0.75 / ×0.75 / ×1.0。
-          单次最多 ×1.0；年度额外预算不超过当年常规定投的 {{ form.dca_boost_annual_cap_pct }}%。
-          同时受可用现金与月度上限约束；需填写可用现金后才会计入计划。
+          相对三年高点的回撤达到 20/30/40% 时，追加 ×0.5 / ×1 / ×1.5 的当次定投。回撤≥40% 且 VIX≥35 时升到 ×2。
+          单次最多 ×2；年度额外预算不超过当年常规定投的 {{ form.dca_boost_annual_cap_pct }}%。
+          可用现金留空或为 0 时，使用本年度剩余额度。填写正数后，取现金、月度上限和年度剩余中的较小值。
         </p>
 
         <NDivider title-placement="left">均线偏离因子（MA200）</NDivider>
@@ -491,7 +490,7 @@ async function handleRefreshIndexData() {
           <NInputNumber v-model:value="form.dca_ma_center_pct" :min="0" :max="50" :step="1" style="width: 100%" />
         </NFormItem>
         <p class="hint-text">
-          用指数月线相对约 {{ Math.round(form.dca_ma_window_days / 21) }} 个月均线的偏离度调整当月定投：偏贵少投（最低 ×{{ form.dca_ma_min_factor }}）、偏便宜多投（最高 ×{{ form.dca_ma_max_factor }}）。中性区上移 {{ form.dca_ma_center_pct }}% 是考虑市场长期多头、价格多数时间在均线上方。回测中少投的钱会入池，等便宜时再补投（预算守恒）；实盘仅对当月生效。
+          偏离度只在计划页展示，不改变定投金额。回测里仍可单独比较均线因子。
         </p>
 
         <NDivider title-placement="left">计划品种代码</NDivider>
