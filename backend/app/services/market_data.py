@@ -61,56 +61,42 @@ def _positive_float(value) -> Optional[float]:
     return number
 
 
-def _nonzero_float(value) -> Optional[float]:
-    """东财未启用字段常填 0，0 视为缺失。"""
-    number = _optional_float(value)
-    if number is None or number == 0:
-        return None
-    return number
-
-
 def _premium_from_price_iopv(price: float, iopv: Optional[float]) -> Optional[float]:
     if iopv is None or iopv <= 0:
         return None
     return round((price - iopv) / iopv * 100, 2)
 
 
+def _plausible_iopv(value, price: float) -> Optional[float]:
+    """净值须为正，且落在现价的 0.5 到 2 倍之间。"""
+    number = _positive_float(value)
+    if number is None or price <= 0:
+        return None
+    if number < price * 0.5 or number > price * 2:
+        return None
+    return number
+
+
 def _etf_valuation(row: dict, price: float) -> tuple[Optional[float], Optional[float]]:
-    """从东财行情行解析 IOPV / 溢价率。优先 IOPV 现算，其次 f191、f402。"""
-    iopv = _positive_float(row.get("f441")) or _positive_float(row.get("f186"))
-    premium = _premium_from_price_iopv(price, iopv)
-    if premium is None:
-        quoted = _nonzero_float(row.get("f191"))
-        if quoted is not None:
-            premium = round(quoted, 2)
-        else:
-            discount = _nonzero_float(row.get("f402"))
-            if discount is not None:
-                premium = round(-discount, 2)
-        if iopv is None and premium is not None and premium > -100:
-            iopv = round(price / (1 + premium / 100), 6)
-    return iopv, premium
+    """只用东财实时净值 f441。单位净值和报价溢价字段会把折溢价算错。"""
+    iopv = _plausible_iopv(row.get("f441"), price)
+    if iopv is None:
+        return None, None
+    return iopv, _premium_from_price_iopv(price, iopv)
 
 
 def apply_previous_iopv(quote: QuoteResult, previous_iopv: Optional[float]) -> QuoteResult:
-    """新行情缺 IOPV 时沿用最近 IOPV，并用最新现价重算溢价。"""
-    iopv = quote.iopv if quote.iopv is not None and quote.iopv > 0 else None
-    if iopv is not None:
-        return QuoteResult(
-            price=quote.price,
-            snapshot_date=quote.snapshot_date,
-            iopv=iopv,
-            premium_rate=_premium_from_price_iopv(quote.price, iopv),
-        )
-    if quote.premium_rate is not None:
-        return quote
-    if previous_iopv is None or previous_iopv <= 0:
-        return quote
+    """保留可信的实时净值；缺失时沿用最近一次可信净值，并用最新现价重算溢价。"""
+    iopv = _plausible_iopv(quote.iopv, quote.price)
+    if iopv is None:
+        iopv = _plausible_iopv(previous_iopv, quote.price)
+    if iopv is None:
+        return QuoteResult(price=quote.price, snapshot_date=quote.snapshot_date)
     return QuoteResult(
         price=quote.price,
         snapshot_date=quote.snapshot_date,
-        iopv=previous_iopv,
-        premium_rate=_premium_from_price_iopv(quote.price, previous_iopv),
+        iopv=iopv,
+        premium_rate=_premium_from_price_iopv(quote.price, iopv),
     )
 
 
@@ -148,25 +134,40 @@ def fetch_cn_price(code: str, timeout: float = 10.0) -> QuoteResult:
         except Exception as exc:  # noqa: BLE001
             errors.append(f"eastmoney: {exc}")
 
+    if quote is None:
+        try:
+            quote = _fetch_cn_sina(code, timeout)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"sina: {exc}")
+
+    if quote is not None and is_cn_etf(code) and quote.iopv is None:
+        try:
+            iopv = _fetch_tencent_iopv(code, quote.price, timeout)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"tencent: {exc}")
+            iopv = None
+        if iopv is not None:
+            quote = QuoteResult(
+                price=quote.price,
+                snapshot_date=quote.snapshot_date,
+                iopv=iopv,
+                premium_rate=_premium_from_price_iopv(quote.price, iopv),
+            )
+
     if quote is not None:
         if not is_cn_etf(code):
             return QuoteResult(price=quote.price, snapshot_date=quote.snapshot_date)
         return quote
 
-    try:
-        return _fetch_cn_sina(code, timeout)
-    except Exception as exc:  # noqa: BLE001
-        errors.append(f"sina: {exc}")
-
     raise RuntimeError("；".join(errors))
 
 
 def _fetch_cn_eastmoney_ulist(code: str, timeout: float) -> QuoteResult:
-    """东财 ulist：现价 + IOPV(f441)/净值(f186)/溢价(f191)。"""
+    """东财 ulist：现价 + 实时净值 f441。"""
     url = "https://push2.eastmoney.com/api/qt/ulist.np/get"
     params = {
         "secids": _cn_secid(code),
-        "fields": "f2,f12,f14,f186,f191,f402,f441",
+        "fields": "f2,f12,f14,f441",
         "invt": "2",
         "fltt": "2",
     }
@@ -192,7 +193,7 @@ def _fetch_cn_eastmoney(code: str, timeout: float) -> QuoteResult:
     url = "https://push2.eastmoney.com/api/qt/stock/get"
     params = {
         "secid": _cn_secid(code),
-        "fields": "f43,f57,f58,f86,f186,f191,f402,f441",
+        "fields": "f43,f57,f58,f86,f441",
         "invt": "2",
         "fltt": "2",
     }
@@ -250,6 +251,27 @@ def _fetch_cn_sina(code: str, timeout: float) -> QuoteResult:
         except ValueError:
             pass
     return QuoteResult(price=price_value, snapshot_date=snapshot)
+
+
+def _parse_tencent_iopv(text: str, price: float) -> Optional[float]:
+    """腾讯行情第 78 字段是 ETF 实时参考净值。"""
+    if '="' not in text:
+        return None
+    body = text.split('="', 1)[1].rsplit('"', 1)[0]
+    parts = body.split("~")
+    if len(parts) <= 78:
+        return None
+    return _plausible_iopv(parts[78], price)
+
+
+def _fetch_tencent_iopv(code: str, price: float, timeout: float) -> Optional[float]:
+    symbol = f"{_cn_market_prefix(code)}{code}"
+    url = f"https://qt.gtimg.cn/q={symbol}"
+    headers = {"User-Agent": USER_AGENT, "Referer": "https://gu.qq.com/"}
+    with httpx.Client(timeout=timeout, headers=headers) as client:
+        response = client.get(url)
+        response.raise_for_status()
+        return _parse_tencent_iopv(response.text, price)
 
 
 def fetch_us_price(code: str, timeout: float = 10.0) -> QuoteResult:

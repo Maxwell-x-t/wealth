@@ -30,11 +30,10 @@ def refresh_all_prices(db: Session) -> dict:
         try:
             quote = fetch_instrument_price(instrument)
             if is_cn_etf(instrument.code):
-                if quote.iopv is None or quote.premium_rate is None:
-                    quote = apply_previous_iopv(
-                        quote,
-                        previous_positive_iopv(db, instrument.id, quote.snapshot_date),
-                    )
+                quote = apply_previous_iopv(
+                    quote,
+                    previous_positive_iopv(db, instrument.id, quote.snapshot_date),
+                )
             else:
                 quote = QuoteResult(price=quote.price, snapshot_date=quote.snapshot_date)
             db.add(
