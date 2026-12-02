@@ -30,6 +30,7 @@ DEFAULT_CONFIG = {
     "forecast_return_pessimistic": "4",
     "forecast_return_neutral": "8",
     "forecast_return_optimistic": "12",
+    "forecast_nasdaq_spread_pct": "2",
     "forecast_inflation_pct": "2",
     "forecast_mc_volatility": "15",
     "forecast_mc_paths": "500",

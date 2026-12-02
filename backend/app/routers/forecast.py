@@ -19,6 +19,7 @@ def get_wealth_forecast(
     pessimistic: Optional[float] = Query(None, ge=-50, le=50),
     neutral: Optional[float] = Query(None, ge=-50, le=50),
     optimistic: Optional[float] = Query(None, ge=-50, le=50),
+    nasdaq_spread: Optional[float] = Query(None, ge=-20, le=20),
     use_inflation: bool = Query(False),
     inflation_pct: Optional[float] = Query(None, ge=0, le=20),
     use_monte_carlo: bool = Query(False),
@@ -35,6 +36,7 @@ def get_wealth_forecast(
         pessimistic=pessimistic,
         neutral=neutral,
         optimistic=optimistic,
+        nasdaq_spread=nasdaq_spread,
         use_inflation=use_inflation,
         inflation_pct=inflation_pct,
         use_monte_carlo=use_monte_carlo,
@@ -47,6 +49,7 @@ def get_wealth_forecast(
 def get_risk_simulation(
     years: Optional[int] = Query(None, ge=1, le=40),
     recovery_return: Optional[float] = Query(None, ge=-50, le=50),
+    nasdaq_spread: Optional[float] = Query(None, ge=-20, le=20),
     drawdowns: Optional[str] = Query(None, description="逗号分隔跌幅，如 30,40,50"),
     db: Session = Depends(get_db),
 ):
@@ -61,4 +64,5 @@ def get_risk_simulation(
         drawdowns=drawdown_list,
         recovery_return_pct=recovery_return,
         horizon_years=years,
+        nasdaq_spread=nasdaq_spread,
     )

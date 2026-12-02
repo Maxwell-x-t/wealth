@@ -159,6 +159,7 @@ class AllocationTarget(BaseModel):
     forecast_return_pessimistic: float = 4
     forecast_return_neutral: float = 8
     forecast_return_optimistic: float = 12
+    forecast_nasdaq_spread_pct: float = 2
     forecast_inflation_pct: float = 2
     forecast_mc_volatility: float = 15
     forecast_mc_paths: int = 500
@@ -557,6 +558,8 @@ class ForecastScenario(BaseModel):
     key: str
     label: str
     annual_return_pct: float
+    sp500_return_pct: float = 0
+    nasdaq_return_pct: float = 0
     points: List[ForecastPoint]
     final_assets_cny: float
     final_principal_cny: float
@@ -605,6 +608,11 @@ class WealthForecast(BaseModel):
     current_net_investment_cny: float
     years: int
     rates: Dict[str, float]
+    nasdaq_spread_pct: float = 2
+    current_nasdaq_pct: float = 0
+    current_sp500_pct: float = 0
+    new_money_nasdaq_pct: float = 0
+    new_money_sp500_pct: float = 0
     use_inflation: bool = False
     inflation_pct: Optional[float] = None
     use_monte_carlo: bool = False

@@ -13,6 +13,12 @@ import {
 import { getConfig, getRiskSimulation, getWealthForecast } from '../api/client'
 import { formatMoney, formatPercent } from '../utils/format'
 
+function formatPct(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return '—'
+  return n.toFixed(2).replace(/\.?0+$/, '')
+}
+
 const loading = ref(true)
 const forecast = ref(null)
 const risk = ref(null)
@@ -22,6 +28,7 @@ const form = reactive({
   pessimistic: 4,
   neutral: 8,
   optimistic: 12,
+  nasdaqSpread: 2,
   useInflation: false,
   inflationPct: 2,
   useMonteCarlo: false,
@@ -42,6 +49,11 @@ const scenarioColors = {
   neutral: '#4f8cff',
   optimistic: '#4ade80',
 }
+
+const neutralBlend = computed(() => {
+  const scenario = forecast.value?.scenarios?.find((item) => item.key === 'neutral')
+  return scenario?.annual_return_pct
+})
 
 const assetKey = computed(() => (form.useInflation ? 'assets_real_cny' : 'assets_cny'))
 const finalAssetKey = computed(() =>
@@ -65,6 +77,7 @@ async function loadDefaults() {
   form.pessimistic = config.forecast_return_pessimistic ?? 4
   form.neutral = config.forecast_return_neutral ?? 8
   form.optimistic = config.forecast_return_optimistic ?? 12
+  form.nasdaqSpread = config.forecast_nasdaq_spread_pct ?? 2
   form.inflationPct = config.forecast_inflation_pct ?? 2
   form.mcVolatility = config.forecast_mc_volatility ?? 15
   form.mcPaths = config.forecast_mc_paths ?? 500
@@ -78,6 +91,7 @@ async function loadForecast() {
       pessimistic: form.pessimistic,
       neutral: form.neutral,
       optimistic: form.optimistic,
+      nasdaq_spread: form.nasdaqSpread,
       use_inflation: form.useInflation,
       use_monte_carlo: form.useMonteCarlo,
     }
@@ -91,6 +105,7 @@ async function loadForecast() {
       getRiskSimulation({
         years: form.years,
         recovery_return: form.neutral,
+        nasdaq_spread: form.nasdaqSpread,
         drawdowns: '30,40,50',
       }),
     ])
@@ -123,6 +138,7 @@ watch(
     form.pessimistic,
     form.neutral,
     form.optimistic,
+    form.nasdaqSpread,
     form.useInflation,
     form.inflationPct,
     form.useMonteCarlo,
@@ -140,7 +156,7 @@ const chartOption = computed(() => {
   const labels = forecast.value.scenarios[0].points.map((p) => p.year_label)
   const key = assetKey.value
   const series = forecast.value.scenarios.map((scenario) => ({
-    name: `${scenario.label} ${scenario.annual_return_pct}%`,
+    name: `${scenario.label} ${formatPct(scenario.annual_return_pct)}%`,
     type: 'line',
     smooth: true,
     data: scenario.points.map((p) => p[key] ?? p.assets_cny),
@@ -221,10 +237,10 @@ const summaryColumns = computed(() => {
   return [
     { title: '情景', key: 'label', width: 80 },
     {
-      title: '年化收益',
+      title: '新钱混合年化',
       key: 'annual_return_pct',
-      width: 90,
-      render: (row) => `${row.annual_return_pct}%`,
+      width: 120,
+      render: (row) => `${formatPct(row.annual_return_pct)}%`,
     },
     {
       title: `预计资产${unit}`,
@@ -351,7 +367,7 @@ const riskChartOption = computed(() => {
     <div class="header-row">
       <div>
         <h1 class="page-title">财富预测</h1>
-        <p class="page-desc">确定性复利路径；可勾选通胀（购买力）与蒙特卡洛（波动区间）</p>
+        <p class="page-desc">现有持仓按市值拆成纳指和标普分别复利，以后的新钱按账户和指数比例投入</p>
       </div>
     </div>
 
@@ -360,14 +376,17 @@ const riskChartOption = computed(() => {
         <NFormItem label="预测年限">
           <NSelect v-model:value="form.years" :options="yearOptions" style="width: 140px" />
         </NFormItem>
-        <NFormItem label="悲观 %">
+        <NFormItem label="标普悲观 %">
           <NInputNumber v-model:value="form.pessimistic" :step="0.5" style="width: 120px" />
         </NFormItem>
-        <NFormItem label="中性 %">
+        <NFormItem label="标普中性 %">
           <NInputNumber v-model:value="form.neutral" :step="0.5" style="width: 120px" />
         </NFormItem>
-        <NFormItem label="乐观 %">
+        <NFormItem label="标普乐观 %">
           <NInputNumber v-model:value="form.optimistic" :step="0.5" style="width: 120px" />
+        </NFormItem>
+        <NFormItem label="纳指超额 %">
+          <NInputNumber v-model:value="form.nasdaqSpread" :min="-20" :max="20" :step="0.5" style="width: 120px" />
         </NFormItem>
         <NButton quaternary type="primary" @click="loadDefaults().then(loadForecast)">
           恢复默认
@@ -392,7 +411,12 @@ const riskChartOption = computed(() => {
         </template>
       </div>
       <p class="hint-text">
-        默认参数可在「指数配置」保存。通胀把名义金额折成今天购买力；蒙特卡洛以中性收益为均值、随机波动模拟多条路径，展示 P10 / 中位数 / P90。
+        三档是标普收益率，纳指每档加上超额。默认可在「指数配置」保存。通胀把名义金额折成今天购买力；蒙特卡洛以两边的中性收益为均值、共用一个波动率，分别抽样后再相加。
+      </p>
+      <p v-if="forecast" class="hint-text">
+        当前持仓 纳指 {{ formatPct(forecast.current_nasdaq_pct) }}% / 标普 {{ formatPct(forecast.current_sp500_pct) }}%。
+        以后新钱 纳指 {{ formatPct(forecast.new_money_nasdaq_pct) }}% / 标普 {{ formatPct(forecast.new_money_sp500_pct) }}%。
+        中性：标普 {{ formatPct(forecast.rates.neutral) }}%，纳指 {{ formatPct(forecast.rates.neutral + forecast.nasdaq_spread_pct) }}%，新钱混合 {{ formatPct(neutralBlend) }}%。
       </p>
     </div>
 
@@ -461,7 +485,7 @@ const riskChartOption = computed(() => {
       </div>
 
       <div v-if="form.useMonteCarlo && forecast.monte_carlo" class="panel" style="margin-bottom: 16px">
-        <h3>蒙特卡洛终点分布（均值 = 中性 {{ forecast.monte_carlo.mean_return_pct }}%，波动 {{ forecast.monte_carlo.volatility_pct }}%，{{ forecast.monte_carlo.paths }} 条路径）</h3>
+        <h3>蒙特卡洛终点分布（均值 = 中性新钱混合 {{ formatPct(forecast.monte_carlo.mean_return_pct) }}%，波动 {{ forecast.monte_carlo.volatility_pct }}%，{{ forecast.monte_carlo.paths }} 条路径）</h3>
         <div class="metric-grid">
           <div class="metric-card">
             <div class="metric-label">P10 较差</div>
@@ -489,7 +513,7 @@ const riskChartOption = computed(() => {
       <div class="panel" style="margin-bottom: 16px">
         <h3>风险模拟（悲观路径）</h3>
         <p class="hint-text" style="margin-bottom: 12px">
-          假设当前资产立刻下跌，之后按中性年化 {{ risk.recovery_return_pct }}% 继续定投（年投入约
+          假设当前资产立刻下跌，之后按中性新钱混合年化 {{ formatPct(risk.recovery_return_pct) }}% 继续定投（年投入约
           {{ formatMoney(risk.annual_contribution_cny) }}）。恢复年限指回到崩盘前资产所需时间。
         </p>
         <VChart v-if="riskChartOption" :option="riskChartOption" autoresize style="height: 300px; margin-bottom: 16px" />

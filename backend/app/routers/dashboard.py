@@ -65,6 +65,7 @@ def _config_to_schema(config: dict) -> AllocationTarget:
         forecast_return_pessimistic=float(config.get("forecast_return_pessimistic", 4)),
         forecast_return_neutral=float(config.get("forecast_return_neutral", 8)),
         forecast_return_optimistic=float(config.get("forecast_return_optimistic", 12)),
+        forecast_nasdaq_spread_pct=float(config.get("forecast_nasdaq_spread_pct", 2)),
         forecast_inflation_pct=float(config.get("forecast_inflation_pct", 2)),
         forecast_mc_volatility=float(config.get("forecast_mc_volatility", 15)),
         forecast_mc_paths=int(float(config.get("forecast_mc_paths", 500))),

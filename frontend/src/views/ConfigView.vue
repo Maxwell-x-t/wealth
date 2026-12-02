@@ -74,6 +74,7 @@ const form = reactive({
   forecast_return_pessimistic: 4,
   forecast_return_neutral: 8,
   forecast_return_optimistic: 12,
+  forecast_nasdaq_spread_pct: 2,
   forecast_inflation_pct: 2,
   forecast_mc_volatility: 15,
   forecast_mc_paths: 500,
@@ -511,14 +512,17 @@ async function handleRefreshIndexData() {
         <NFormItem label="默认预测年限">
           <NInputNumber v-model:value="form.forecast_years" :min="1" :max="40" style="width: 100%" />
         </NFormItem>
-        <NFormItem label="悲观年化 %">
+        <NFormItem label="标普悲观年化 %">
           <NInputNumber v-model:value="form.forecast_return_pessimistic" :step="0.5" style="width: 100%" />
         </NFormItem>
-        <NFormItem label="中性年化 %">
+        <NFormItem label="标普中性年化 %">
           <NInputNumber v-model:value="form.forecast_return_neutral" :step="0.5" style="width: 100%" />
         </NFormItem>
-        <NFormItem label="乐观年化 %">
+        <NFormItem label="标普乐观年化 %">
           <NInputNumber v-model:value="form.forecast_return_optimistic" :step="0.5" style="width: 100%" />
+        </NFormItem>
+        <NFormItem label="纳指超额 %">
+          <NInputNumber v-model:value="form.forecast_nasdaq_spread_pct" :min="-20" :max="20" :step="0.5" style="width: 100%" />
         </NFormItem>
         <NFormItem label="默认通胀 %">
           <NInputNumber v-model:value="form.forecast_inflation_pct" :min="0" :max="20" :step="0.1" style="width: 100%" />
@@ -529,7 +533,9 @@ async function handleRefreshIndexData() {
         <NFormItem label="MC 路径数">
           <NInputNumber v-model:value="form.forecast_mc_paths" :min="50" :max="2000" :step="50" style="width: 100%" />
         </NFormItem>
-        <p class="hint-text">财富预测页可勾选通胀/蒙特卡洛并临时改参数；此处为默认值。</p>
+        <p class="hint-text">
+          三档收益率是标普。纳指每档再加上超额。预测把现有持仓按市值拆开复利，以后的新钱按账户和指数比例拆开。
+        </p>
 
         <NDivider title-placement="left">定时同步</NDivider>
         <NFormItem label="启用定时同步">

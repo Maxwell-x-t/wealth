@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import random
-from collections import defaultdict
 from datetime import date
 from typing import Dict, List, Optional
 
 from sqlalchemy.orm import Session
 
 from app.services.account_plan import resolve_all_account_settings
+from app.services.allocation_targets import resolve_account_index_targets
 from app.services.dca_schedule_core import latest_dca_amount
 from app.services.investment_plan import generate_investment_plans
 from app.services.returns import compute_dashboard_metrics
@@ -18,6 +18,74 @@ SCENARIO_META = (
     ("neutral", "中性"),
     ("optimistic", "乐观"),
 )
+SLEEVES = ("nasdaq", "sp500")
+DEFAULT_NASDAQ_SPREAD_PCT = 2.0
+
+
+def nasdaq_spread_pct(config: dict, override: Optional[float] = None) -> float:
+    if override is not None:
+        return float(override)
+    raw = config.get("forecast_nasdaq_spread_pct", DEFAULT_NASDAQ_SPREAD_PCT)
+    if raw in (None, ""):
+        return DEFAULT_NASDAQ_SPREAD_PCT
+    return float(raw)
+
+
+def sleeve_return_rates(sp500_rate: float, spread: float) -> Dict[str, float]:
+    base = float(sp500_rate)
+    return {"sp500": base, "nasdaq": base + float(spread)}
+
+
+def blended_return_pct(rates: Dict[str, float], weights: Dict[str, float]) -> float:
+    return rates["nasdaq"] * weights["nasdaq"] + rates["sp500"] * weights["sp500"]
+
+
+def forward_sleeve_weights(config: dict) -> Dict[str, float]:
+    """以后新钱的纳指/标普权重：账户比例 × 该账户的指数比例。"""
+    mainland = float(config.get("mainland") or 0)
+    hk = float(config.get("hk") or 0)
+    total = mainland + hk
+    if total <= 0:
+        mainland, hk, total = 60.0, 40.0, 100.0
+    nasdaq = 0.0
+    sp500 = 0.0
+    for key, share in (("mainland", mainland), ("hk", hk)):
+        nasdaq_pct, sp500_pct = resolve_account_index_targets(config, key)
+        denom = nasdaq_pct + sp500_pct
+        if denom <= 0:
+            nasdaq_pct, sp500_pct, denom = 50.0, 50.0, 100.0
+        nasdaq += (share / total) * (nasdaq_pct / denom)
+        sp500 += (share / total) * (sp500_pct / denom)
+    weight_total = nasdaq + sp500
+    if weight_total <= 0:
+        return {"nasdaq": 0.5, "sp500": 0.5}
+    return {"nasdaq": nasdaq / weight_total, "sp500": sp500 / weight_total}
+
+
+def current_sleeve_state(metrics: dict) -> tuple[Dict[str, float], Dict[str, float], Dict[str, float]]:
+    """现有资产和本金按当前市值拆到纳指、标普。"""
+    assets = {cat: 0.0 for cat in SLEEVES}
+    for holding in metrics.get("holdings") or []:
+        category = getattr(holding.get("category"), "value", holding.get("category"))
+        if category in assets:
+            assets[category] += float(holding.get("market_value_cny") or 0)
+    total_assets = float(metrics.get("total_assets_cny") or 0)
+    known = sum(assets.values())
+    if total_assets > 0 and known <= 0:
+        assets["nasdaq"] = total_assets
+        known = total_assets
+    elif known > 0 and abs(known - total_assets) > 0.01:
+        scale = total_assets / known
+        assets = {cat: value * scale for cat, value in assets.items()}
+        known = total_assets
+    principal_total = float(metrics.get("net_investment_cny") or 0)
+    if known > 0:
+        principal = {cat: principal_total * assets[cat] / known for cat in SLEEVES}
+        current_pct = {cat: assets[cat] / known * 100 for cat in SLEEVES}
+    else:
+        principal = {cat: 0.0 for cat in SLEEVES}
+        current_pct = {cat: 0.0 for cat in SLEEVES}
+    return assets, principal, current_pct
 
 
 def _annual_contribution_fallback(config: dict) -> float:
@@ -34,6 +102,7 @@ def _build_contribution_by_year(
 ) -> Dict[int, dict]:
     end = date(start.year + years - 1, 12, 31)
     plans = generate_investment_plans(db, config, start=start, end=end)
+    weights = forward_sleeve_weights(config)
     by_year: Dict[int, dict] = {}
 
     for item in plans:
@@ -42,24 +111,57 @@ def _build_contribution_by_year(
         if item["plan_date"] < start:
             continue
         year = item["plan_date"].year
-        bucket = by_year.setdefault(year, {"total": 0.0, "building": 0.0, "dca": 0.0})
+        bucket = by_year.setdefault(year, _empty_contribution())
         amount = float(item["amount_cny"])
         bucket["total"] += amount
         if item["phase"] == "building":
             bucket["building"] += amount
         else:
             bucket["dca"] += amount
+        category = getattr(item.get("category"), "value", item.get("category"))
+        if category in SLEEVES:
+            bucket[category] += amount
 
     fallback = _annual_contribution_fallback(config)
     for year in range(start.year, start.year + years):
-        if year not in by_year:
-            by_year[year] = {"total": fallback, "building": 0.0, "dca": fallback}
+        bucket = by_year.get(year)
+        if bucket is None:
+            by_year[year] = _split_contribution(fallback, weights)
+            continue
+        _fill_sleeve_gap(bucket, weights)
 
     return dict(sorted(by_year.items()))
 
 
-def _contribution_year_totals(by_year: Dict[int, dict]) -> Dict[int, float]:
-    return {year: values["total"] for year, values in by_year.items()}
+def _empty_contribution() -> dict:
+    return {"total": 0.0, "building": 0.0, "dca": 0.0, "nasdaq": 0.0, "sp500": 0.0}
+
+
+def _split_contribution(amount: float, weights: Dict[str, float]) -> dict:
+    return {
+        "total": amount,
+        "building": 0.0,
+        "dca": amount,
+        "nasdaq": amount * weights["nasdaq"],
+        "sp500": amount * weights["sp500"],
+    }
+
+
+def _fill_sleeve_gap(bucket: dict, weights: Dict[str, float]) -> None:
+    gap = float(bucket["total"]) - float(bucket["nasdaq"]) - float(bucket["sp500"])
+    if abs(gap) < 0.005:
+        return
+    bucket["nasdaq"] += gap * weights["nasdaq"]
+    bucket["sp500"] += gap * weights["sp500"]
+
+
+def new_money_weights(by_year: Dict[int, dict], fallback: Dict[str, float]) -> Dict[str, float]:
+    nasdaq = sum(float(values["nasdaq"]) for values in by_year.values())
+    sp500 = sum(float(values["sp500"]) for values in by_year.values())
+    total = nasdaq + sp500
+    if total <= 0:
+        return dict(fallback)
+    return {"nasdaq": nasdaq / total, "sp500": sp500 / total}
 
 
 def _deflate(nominal: float, inflation_rate: float, year_offset: int) -> float:
@@ -96,46 +198,49 @@ def _enrich_point_with_inflation(point: dict, inflation_rate: float) -> dict:
     return point
 
 
-def _project_scenario(
-    start_assets: float,
-    start_principal: float,
+def _point(offset: int, year: int, label: str, assets: float, principal: float) -> dict:
+    profit = assets - principal
+    return {
+        "year_offset": offset,
+        "year": year,
+        "year_label": label,
+        "assets_cny": round(assets, 2),
+        "principal_cny": round(principal, 2),
+        "profit_cny": round(profit, 2),
+        "return_rate": round(profit / principal * 100, 2) if principal > 0 else None,
+    }
+
+
+def project_sleeves(
+    start_assets: Dict[str, float],
+    start_principal: Dict[str, float],
     start_year: int,
     years: int,
-    annual_return_pct: float,
-    contribution_by_year: Dict[int, float],
+    rates: Dict[str, float],
+    contribution_by_year: Dict[int, dict],
     inflation_rate: Optional[float] = None,
+    blended_rate: Optional[float] = None,
 ) -> dict:
-    rate = annual_return_pct / 100.0
-    assets = start_assets
-    principal = start_principal
-    points = [
-        {
-            "year_offset": 0,
-            "year": start_year,
-            "year_label": "现在",
-            "assets_cny": round(assets, 2),
-            "principal_cny": round(principal, 2),
-            "profit_cny": round(assets - principal, 2),
-            "return_rate": round((assets - principal) / principal * 100, 2) if principal > 0 else None,
-        }
-    ]
+    assets = {cat: float(start_assets.get(cat, 0.0)) for cat in SLEEVES}
+    principal = {cat: float(start_principal.get(cat, 0.0)) for cat in SLEEVES}
+    growth = {cat: float(rates[cat]) / 100.0 for cat in SLEEVES}
+    points = [_point(0, start_year, "现在", sum(assets.values()), sum(principal.values()))]
 
     for offset in range(1, years + 1):
         contribution_year = start_year + offset - 1
-        contribution = float(contribution_by_year.get(contribution_year, 0.0))
-        assets = (assets + contribution) * (1 + rate)
-        principal = principal + contribution
-        profit = assets - principal
+        contrib = contribution_by_year.get(contribution_year) or {}
+        for cat in SLEEVES:
+            addition = float(contrib.get(cat, 0.0))
+            assets[cat] = (assets[cat] + addition) * (1 + growth[cat])
+            principal[cat] += addition
         points.append(
-            {
-                "year_offset": offset,
-                "year": contribution_year,
-                "year_label": f"{contribution_year}年末",
-                "assets_cny": round(assets, 2),
-                "principal_cny": round(principal, 2),
-                "profit_cny": round(profit, 2),
-                "return_rate": round(profit / principal * 100, 2) if principal > 0 else None,
-            }
+            _point(
+                offset,
+                contribution_year,
+                f"{contribution_year}年末",
+                sum(assets.values()),
+                sum(principal.values()),
+            )
         )
 
     if inflation_rate is not None:
@@ -143,7 +248,9 @@ def _project_scenario(
 
     final = points[-1]
     result = {
-        "annual_return_pct": annual_return_pct,
+        "annual_return_pct": round(float(blended_rate if blended_rate is not None else rates["sp500"]), 2),
+        "sp500_return_pct": round(float(rates["sp500"]), 2),
+        "nasdaq_return_pct": round(float(rates["nasdaq"]), 2),
         "points": points,
         "final_assets_cny": final["assets_cny"],
         "final_principal_cny": final["principal_cny"],
@@ -159,19 +266,19 @@ def _project_scenario(
 
 
 def _run_monte_carlo(
-    start_assets: float,
-    start_principal: float,
+    start_assets: Dict[str, float],
     start_year: int,
     years: int,
-    mean_return_pct: float,
+    rates: Dict[str, float],
     volatility_pct: float,
-    contribution_by_year: Dict[int, float],
+    contribution_by_year: Dict[int, dict],
     paths: int,
     inflation_rate: Optional[float] = None,
     seed: int = 42,
+    blended_rate: Optional[float] = None,
 ) -> dict:
     paths = max(50, min(int(paths), 2000))
-    mean = mean_return_pct / 100.0
+    mean = {cat: float(rates[cat]) / 100.0 for cat in SLEEVES}
     vol = max(0.0, volatility_pct / 100.0)
     rng = random.Random(seed)
 
@@ -179,19 +286,18 @@ def _run_monte_carlo(
     final_assets_list: List[float] = []
 
     for _ in range(paths):
-        assets = start_assets
-        principal = start_principal
-        series = [assets]
+        assets = {cat: float(start_assets.get(cat, 0.0)) for cat in SLEEVES}
+        series = [sum(assets.values())]
         for offset in range(1, years + 1):
             contribution_year = start_year + offset - 1
-            contribution = float(contribution_by_year.get(contribution_year, 0.0))
-            annual_return = rng.gauss(mean, vol)
-            annual_return = max(annual_return, -0.95)
-            assets = (assets + contribution) * (1 + annual_return)
-            principal += contribution
-            series.append(assets)
+            contrib = contribution_by_year.get(contribution_year) or {}
+            for cat in SLEEVES:
+                annual_return = max(rng.gauss(mean[cat], vol), -0.95)
+                addition = float(contrib.get(cat, 0.0))
+                assets[cat] = (assets[cat] + addition) * (1 + annual_return)
+            series.append(sum(assets.values()))
         matrix.append(series)
-        final_assets_list.append(assets)
+        final_assets_list.append(series[-1])
 
     points = []
     for offset in range(years + 1):
@@ -216,7 +322,7 @@ def _run_monte_carlo(
     finals = sorted(final_assets_list)
     result = {
         "paths": paths,
-        "mean_return_pct": mean_return_pct,
+        "mean_return_pct": round(float(blended_rate if blended_rate is not None else rates["sp500"]), 2),
         "volatility_pct": volatility_pct,
         "points": points,
         "final_p10_cny": round(_percentile(finals, 10), 2),
@@ -242,6 +348,7 @@ def build_wealth_forecast(
     use_monte_carlo: bool = False,
     mc_volatility_pct: Optional[float] = None,
     mc_paths: Optional[int] = None,
+    nasdaq_spread: Optional[float] = None,
 ) -> dict:
     years = int(years if years is not None else config.get("forecast_years", 20))
     years = max(1, min(years, 40))
@@ -266,20 +373,25 @@ def build_wealth_forecast(
     metrics = compute_dashboard_metrics(db, config, scope="index")
     start_assets = float(metrics["total_assets_cny"])
     start_principal = float(metrics["net_investment_cny"])
+    sleeve_assets, sleeve_principal, current_pct = current_sleeve_state(metrics)
     today = date.today()
+    spread = nasdaq_spread_pct(config, nasdaq_spread)
+    fallback_weights = forward_sleeve_weights(config)
 
     contribution_detail = _build_contribution_by_year(db, config, today, years)
-    contribution_by_year = _contribution_year_totals(contribution_detail)
+    money_weights = new_money_weights(contribution_detail, fallback_weights)
     scenarios = []
     for key, label in SCENARIO_META:
-        projected = _project_scenario(
-            start_assets,
-            start_principal,
+        sleeve_rates = sleeve_return_rates(rates[key], spread)
+        projected = project_sleeves(
+            sleeve_assets,
+            sleeve_principal,
             today.year,
             years,
-            rates[key],
-            contribution_by_year,
+            sleeve_rates,
+            contribution_detail,
             inflation_rate=inflation_rate,
+            blended_rate=blended_return_pct(sleeve_rates, money_weights),
         )
         scenarios.append({"key": key, "label": label, **projected})
 
@@ -288,6 +400,11 @@ def build_wealth_forecast(
         "current_net_investment_cny": round(start_principal, 2),
         "years": years,
         "rates": rates,
+        "nasdaq_spread_pct": round(spread, 2),
+        "current_nasdaq_pct": round(current_pct["nasdaq"], 2),
+        "current_sp500_pct": round(current_pct["sp500"], 2),
+        "new_money_nasdaq_pct": round(money_weights["nasdaq"] * 100, 2),
+        "new_money_sp500_pct": round(money_weights["sp500"] * 100, 2),
         "use_inflation": use_inflation,
         "inflation_pct": inflation_pct_value if use_inflation else None,
         "use_monte_carlo": use_monte_carlo,
@@ -311,16 +428,17 @@ def build_wealth_forecast(
             else config.get("forecast_mc_volatility", 15)
         )
         paths = int(mc_paths if mc_paths is not None else config.get("forecast_mc_paths", 500))
+        neutral_rates = sleeve_return_rates(rates["neutral"], spread)
         result["monte_carlo"] = _run_monte_carlo(
-            start_assets,
-            start_principal,
+            sleeve_assets,
             today.year,
             years,
-            rates["neutral"],
+            neutral_rates,
             volatility,
-            contribution_by_year,
+            contribution_detail,
             paths,
             inflation_rate=inflation_rate,
+            blended_rate=blended_return_pct(neutral_rates, money_weights),
         )
 
     return result
