@@ -631,13 +631,29 @@ def _parse_cnbc_session_day(quote: dict) -> date:
     raise RuntimeError("CNBC 无报价日期")
 
 
-def _fetch_cnbc_vix(timeout: float = 8.0) -> tuple[float, date, str]:
-    """读取 CNBC .VIX 最新报价。休市时返回上一笔，并带上报价时间。"""
+def _cnbc_get(timeout: float) -> dict:
     headers = {"User-Agent": USER_AGENT}
     with httpx.Client(timeout=timeout, headers=headers, follow_redirects=True) as client:
         response = client.get(CNBC_VIX_URL)
         response.raise_for_status()
-        payload = response.json()
+        return response.json()
+
+
+def _fetch_cnbc_vix(timeout: float = 8.0) -> tuple[float, date, str]:
+    """读取 CNBC .VIX 最新报价。连接中断时再试两次。休市时返回上一笔。"""
+    payload = None
+    for attempt in range(3):
+        try:
+            payload = _cnbc_get(timeout)
+            break
+        except httpx.TimeoutException:
+            raise
+        except httpx.TransportError:
+            if attempt == 2:
+                raise
+            time.sleep(0.3 * (attempt + 1))
+    if payload is None:
+        raise RuntimeError("CNBC 无响应")
     quotes = ((payload.get("FormattedQuoteResult") or {}).get("FormattedQuote") or [])
     if not quotes:
         raise RuntimeError("CNBC 无 VIX 报价")
@@ -702,6 +718,8 @@ def resolve_latest_vix(
     if eligible:
         day = max(eligible)
         level = float(eligible[day])
+        if source == "local_daily" and _weekday_gap(day, as_of) <= VIX_STALE_TRADING_DAYS:
+            error = None
         return level, day, source, error, day.isoformat()
 
     monthly = _load_bundled_series(VIX_SYMBOL) or {}

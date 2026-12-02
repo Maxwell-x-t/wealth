@@ -1,5 +1,7 @@
 from datetime import date
 
+import httpx
+
 from app.services import index_history as history
 
 
@@ -35,6 +37,39 @@ def test_cnbc_quote_is_preferred(monkeypatch):
     assert first == (36.2, date(2026, 11, 23), "cnbc", None, "11/23/26 10:15 AM EST")
     assert second == first
     assert calls == {"cnbc": 1, "cboe": 0}
+
+
+def test_cnbc_retries_transport_error_then_succeeds(monkeypatch):
+    _reset_quote_cache()
+    calls = {"n": 0}
+
+    def fake_get(timeout=8.0):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise httpx.ReadError("EOF occurred in violation of protocol")
+        return {
+            "FormattedQuoteResult": {
+                "FormattedQuote": [{
+                    "last": "19.26",
+                    "last_time": "2026-12-01",
+                    "last_timedate": "12/01/26 EST",
+                }]
+            }
+        }
+
+    monkeypatch.setattr(history, "_cnbc_get", fake_get)
+    monkeypatch.setattr(history.time, "sleep", lambda seconds: None)
+
+    level, session_day, source, error, quoted_at = history.resolve_latest_vix(date(2026, 12, 2), timeout=1)
+
+    assert calls["n"] == 3
+    assert (level, session_day, source, error, quoted_at) == (
+        19.26,
+        date(2026, 12, 1),
+        "cnbc",
+        None,
+        "12/01/26 EST",
+    )
 
 
 def test_stale_local_vix_uses_cboe_close(monkeypatch):
@@ -86,7 +121,7 @@ def test_fresh_local_daily_skips_cboe(monkeypatch):
     level, session_day, source, error, quoted_at = history.resolve_latest_vix(date(2026, 11, 23), timeout=1)
 
     assert (level, session_day, source, quoted_at) == (35.89, date(2026, 11, 20), "local_daily", "2026-11-20")
-    assert error.startswith("CNBC 失败")
+    assert error is None
     assert called["fetch"] == 0
 
 
