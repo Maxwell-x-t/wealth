@@ -38,6 +38,7 @@ class InstrumentOut(InstrumentBase):
     id: int
     is_active: bool
     account_name: Optional[str] = None
+    strategy_group: Optional[str] = None  # 仅监控清单内股票有值，缺省视为 default
 
     model_config = {"from_attributes": True}
 

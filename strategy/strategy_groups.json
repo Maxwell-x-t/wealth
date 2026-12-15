@@ -1,4 +1,8 @@
 {
+  "share_structure": {
+    "buy_targets": [6, 9, 12],
+    "sell_keeps": [9, 6, 2]
+  },
   "default": {
     "buy": [5.1, 5.6, 6.0],
     "sell": [4.9, 4.6, 4.2]

@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from .datasource import QualityMetrics
-from .grid import GridConfig, GroupThresholds, evaluate_portfolio
+from .grid import BUY_TARGETS, DEFAULT_SELL_KEEPS, GridConfig, GroupThresholds, evaluate_portfolio
 from .models import Stock
 from .portfolio import PortfolioLimits
 from .quality import QualityConfig, assess
@@ -374,9 +374,12 @@ class Simulation:
     def __init__(self, history: History, scenario: Scenario, groups: dict[str, GroupThresholds],
                  limits: PortfolioLimits, start: str, end: str, capital: float = 1_000_000,
                  costs: Costs | None = None, dividend_delay: int = 5,
-                 rsi_params: RsiParams | None = None, quality_config: QualityConfig | None = None):
+                 rsi_params: RsiParams | None = None, quality_config: QualityConfig | None = None,
+                 buy_targets: tuple[float, float, float] = BUY_TARGETS,
+                 sell_keeps: tuple[float, float, float] = DEFAULT_SELL_KEEPS):
         self.history, self.scenario = history, scenario
         self.groups, self.limits = groups, limits
+        self.buy_targets, self.sell_keeps = buy_targets, sell_keeps
         self.start, self.end, self.capital = start, end, capital
         self.etf_code = history.etf_code
         self.broker = Broker(capital, costs or Costs(), etf_code=history.etf_code)
@@ -455,6 +458,7 @@ class Simulation:
             etf_pct = (self.broker.quantity(self.etf_code)
                        * marks.get(self.etf_code, 0.0) / nav * 100)
             config = GridConfig(groups=self.groups, dynamic_percentile=self.scenario.percentile,
+                                buy_targets=self.buy_targets, sell_keeps=self.sell_keeps,
                                 veto_buy_on_risk=self.scenario.quality and self.quality_config.veto_buy_on_risk,
                                 veto_buy_on_unknown=self.scenario.quality and self.quality_config.veto_buy_on_unknown,
                                 veto_buy_on_coverage_risk=self.scenario.coverage and self.quality_config.veto_buy_on_coverage_risk,

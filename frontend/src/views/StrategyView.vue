@@ -36,9 +36,11 @@ import {
   getStrategyAccounts,
   getStrategySignals,
   getTransactions,
+  getStrategyGroups,
   refreshPrices,
   refreshStrategySignals,
   updatePortfolioRules,
+  updateStrategyGroups,
 } from "../api/client";
 
 const message = useMessage();
@@ -65,6 +67,14 @@ const cashError = ref(""),
 const limitForm = ref({ min_cash_pct: null, etf_budget_pct: null }),
   savingLimits = ref(false),
   limitError = ref("");
+const groupsForm = ref({
+  buy_targets: [6, 9, 12],
+  sell_keeps: [9, 6, 2],
+  groups: [{ name: "default", buy: [5.1, 5.6, 6], sell: [4.9, 4.6, 4.2] }],
+  watchlist_groups: [],
+});
+const savingGroups = ref(false),
+  groupsError = ref("");
 const money = (value) =>
   value == null
     ? "--"
@@ -143,6 +153,84 @@ const canSaveLimits = computed(() => {
     cash + etf <= 100
   );
 });
+
+function asTriple(values) {
+  return (values || []).map((value) => Number(value));
+}
+
+function triplesIncreasing(values, minExclusive = 0) {
+  const [a, b, c] = asTriple(values);
+  return (
+    Number.isFinite(a) &&
+    Number.isFinite(b) &&
+    Number.isFinite(c) &&
+    a > minExclusive &&
+    a < b &&
+    b < c
+  );
+}
+
+function triplesDecreasing(values) {
+  const [a, b, c] = asTriple(values);
+  return (
+    Number.isFinite(a) &&
+    Number.isFinite(b) &&
+    Number.isFinite(c) &&
+    a > b &&
+    b > c &&
+    c >= 0
+  );
+}
+
+const canSaveGroups = computed(() => {
+  if (savingGroups.value) return false;
+  const buyTargets = asTriple(groupsForm.value.buy_targets);
+  const sellKeeps = asTriple(groupsForm.value.sell_keeps);
+  if (!triplesIncreasing(buyTargets) || !triplesDecreasing(sellKeeps)) return false;
+  if (!(buyTargets[2] > sellKeeps[0])) return false;
+  const names = new Set();
+  for (const row of groupsForm.value.groups) {
+    const name = String(row.name || "").trim();
+    if (!name || names.has(name)) return false;
+    names.add(name);
+    if (!triplesIncreasing(row.buy) || !triplesDecreasing(row.sell)) return false;
+    if (!(Number(row.sell[0]) < Number(row.buy[0]))) return false;
+  }
+  return names.has("default");
+});
+
+function syncGroups(payload) {
+  groupsForm.value = {
+    buy_targets: [...payload.buy_targets],
+    sell_keeps: [...payload.sell_keeps],
+    groups: payload.groups.map((row) => ({
+      name: row.name,
+      buy: [...row.buy],
+      sell: [...row.sell],
+    })),
+    watchlist_groups: [...(payload.watchlist_groups || [])],
+  };
+}
+
+function addGroupRow() {
+  const known = groupsForm.value.watchlist_groups.find(
+    (name) => !groupsForm.value.groups.some((row) => row.name === name),
+  );
+  const fallback = groupsForm.value.groups.find((row) => row.name === "default");
+  groupsForm.value.groups.push({
+    name: known || "",
+    buy: [...(fallback?.buy || [5.1, 5.6, 6])],
+    sell: [...(fallback?.sell || [4.9, 4.6, 4.2])],
+  });
+  groupsError.value = "";
+}
+
+function removeGroupRow(index) {
+  const row = groupsForm.value.groups[index];
+  if (!row || row.name === "default") return;
+  groupsForm.value.groups.splice(index, 1);
+  groupsError.value = "";
+}
 const allocations = computed(() => {
   const a = account.value;
   if (!a?.equity) return [];
@@ -415,14 +503,16 @@ async function load({ quiet = false } = {}) {
   if (!quiet) loading.value = true;
   pageError.value = "";
   try {
-    const [a, t, e, s] = await Promise.all([
+    const [a, t, e, s, g] = await Promise.all([
       getStrategyAccount(accountId.value),
       getTransactions({ account_id: accountId.value }),
       getCashEvents(accountId.value),
       getStrategySignals(accountId.value),
+      getStrategyGroups(),
     ]);
     account.value = a;
     syncLimits(a);
+    syncGroups(g);
     transactions.value = t;
     events.value = e;
     signals.value = s;
@@ -452,6 +542,33 @@ async function saveLimits() {
     limitError.value = errorText(error);
   } finally {
     savingLimits.value = false;
+  }
+}
+
+async function saveGroups() {
+  if (!canSaveGroups.value) {
+    groupsError.value =
+      "份数须递增、保留份数须递减且低于满仓；每组买入股息递增、卖出递减，且卖出一档低于买入一档；须保留 default";
+    return;
+  }
+  savingGroups.value = true;
+  groupsError.value = "";
+  try {
+    const saved = await updateStrategyGroups({
+      buy_targets: asTriple(groupsForm.value.buy_targets),
+      sell_keeps: asTriple(groupsForm.value.sell_keeps),
+      groups: groupsForm.value.groups.map((row) => ({
+        name: String(row.name).trim(),
+        buy: asTriple(row.buy),
+        sell: asTriple(row.sell),
+      })),
+    });
+    syncGroups(saved);
+    message.success("买卖档位已保存");
+  } catch (error) {
+    groupsError.value = errorText(error);
+  } finally {
+    savingGroups.value = false;
   }
 }
 onMounted(async () => {
@@ -709,6 +826,92 @@ async function analyze() {
           </div>
         </section>
         <p v-if="limitError" class="limit-error" role="alert">{{ limitError }}</p>
+        <p class="strategy-config-title">网格份数与分组买卖股息</p>
+        <section class="groups-band" aria-label="网格份数与分组买卖股息">
+          <div class="share-row">
+            <span>买入目标份数</span>
+            <input
+              v-for="(_, index) in groupsForm.buy_targets"
+              :key="`buy-target-${index}`"
+              v-model.number="groupsForm.buy_targets[index]"
+              type="number"
+              min="0"
+              step="1"
+              :disabled="savingGroups"
+              @input="groupsError = ''"
+            />
+            <span>卖出保留份数</span>
+            <input
+              v-for="(_, index) in groupsForm.sell_keeps"
+              :key="`sell-keep-${index}`"
+              v-model.number="groupsForm.sell_keeps[index]"
+              type="number"
+              min="0"
+              step="1"
+              :disabled="savingGroups"
+              @input="groupsError = ''"
+            />
+          </div>
+          <div
+            v-for="(row, index) in groupsForm.groups"
+            :key="`group-${index}`"
+            class="group-row"
+          >
+            <input
+              v-model="row.name"
+              class="group-name"
+              type="text"
+              :disabled="savingGroups || row.name === 'default'"
+              placeholder="分组"
+              @input="groupsError = ''"
+            />
+            <span>买%</span>
+            <input
+              v-for="(_, buyIndex) in row.buy"
+              :key="`buy-${index}-${buyIndex}`"
+              v-model.number="row.buy[buyIndex]"
+              type="number"
+              min="0"
+              max="20"
+              step="0.1"
+              :disabled="savingGroups"
+              @input="groupsError = ''"
+            />
+            <span>卖%</span>
+            <input
+              v-for="(_, sellIndex) in row.sell"
+              :key="`sell-${index}-${sellIndex}`"
+              v-model.number="row.sell[sellIndex]"
+              type="number"
+              min="0"
+              max="20"
+              step="0.1"
+              :disabled="savingGroups"
+              @input="groupsError = ''"
+            />
+            <NButton
+              size="tiny"
+              quaternary
+              :disabled="savingGroups || row.name === 'default'"
+              @click="removeGroupRow(index)"
+              >删除</NButton
+            >
+          </div>
+          <div class="group-actions">
+            <NButton size="small" :disabled="savingGroups" @click="addGroupRow"
+              >添加分组</NButton
+            >
+            <NButton
+              size="small"
+              type="primary"
+              :loading="savingGroups"
+              :disabled="!canSaveGroups"
+              @click="saveGroups"
+              >保存买卖档</NButton
+            >
+          </div>
+        </section>
+        <p v-if="groupsError" class="limit-error" role="alert">{{ groupsError }}</p>
         <NTabs
           v-model:value="activeTab"
           type="line"
@@ -1059,6 +1262,47 @@ h1 {
   margin: 8px 0 0;
   color: #e88080;
   font-size: 12px;
+}
+.groups-band {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 14px 16px;
+  border: 1px solid #363d40;
+  border-radius: 10px;
+  background: #1c2123;
+}
+.share-row,
+.group-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.share-row span,
+.group-row span {
+  font-size: 12px;
+  color: #a0aaad;
+}
+.share-row input,
+.group-row input {
+  width: 68px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid #4a5558;
+  border-radius: 6px;
+  background: #23282a;
+  color: #e1e6e4;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.group-row .group-name {
+  width: 88px;
+}
+.group-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 .limit-band span {
   font-size: 12px;

@@ -17,10 +17,19 @@ from app.models.models import Account, AppConfig, CashEvent, Instrument, PriceSn
 from app.services.ledger import begin_write, canonical_code, ledger_rows, rebuild_accounts
 from app.services.strategy_account import STRATEGY_DIR, specs
 from dividend_grid.portfolio import account_etf_capacity, load_limits, save_limits, value_account_data
+from dividend_grid.strategy_groups import (
+    StrategyGroupsConfig,
+    dump_strategy_groups,
+    load_strategy_groups,
+    parse_strategy_groups,
+    save_strategy_groups,
+)
 
 router = APIRouter(prefix="/api/strategy", tags=["strategy"])
 analysis_lock = threading.Lock()
 PORTFOLIO_RULES = STRATEGY_DIR / "portfolio_rules.json"
+STRATEGY_GROUPS = STRATEGY_DIR / "strategy_groups.json"
+WATCHLIST = STRATEGY_DIR / "watchlist.json"
 
 
 class CashEntry(BaseModel):
@@ -125,6 +134,118 @@ def update_portfolio_rules(payload: PortfolioRulesUpdate):
         "etf_budget_pct": limits.etf_budget_pct,
         "stock_cap_pct": round(100 - limits.min_cash_pct - limits.etf_budget_pct, 2),
     }
+
+
+class GroupThresholdsIn(BaseModel):
+    model_config = {"allow_inf_nan": False}
+    name: str = Field(min_length=1, max_length=40)
+    buy: list[float] = Field(min_length=3, max_length=3)
+    sell: list[float] = Field(min_length=3, max_length=3)
+
+
+class StrategyGroupsUpdate(BaseModel):
+    model_config = {"allow_inf_nan": False}
+    buy_targets: list[float] = Field(min_length=3, max_length=3)
+    sell_keeps: list[float] = Field(min_length=3, max_length=3)
+    groups: list[GroupThresholdsIn]
+
+
+def _watchlist_groups() -> list[str]:
+    names = sorted({group for *_rest, group in specs() if group and group != "default"})
+    return names
+
+
+def _groups_payload(config: StrategyGroupsConfig) -> dict:
+    data = dump_strategy_groups(config)
+    return {
+        "buy_targets": data["share_structure"]["buy_targets"],
+        "sell_keeps": data["share_structure"]["sell_keeps"],
+        "groups": [
+            {"name": name, "buy": thresholds["buy"], "sell": thresholds["sell"]}
+            for name, thresholds in data.items()
+            if name != "share_structure"
+        ],
+        "watchlist_groups": _watchlist_groups(),
+    }
+
+
+@router.get("/groups")
+def get_strategy_groups():
+    try:
+        config = load_strategy_groups(STRATEGY_GROUPS) if STRATEGY_GROUPS.exists() else parse_strategy_groups({})
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return _groups_payload(config)
+
+
+@router.put("/groups")
+def update_strategy_groups(payload: StrategyGroupsUpdate):
+    raw = {
+        "share_structure": {
+            "buy_targets": payload.buy_targets,
+            "sell_keeps": payload.sell_keeps,
+        }
+    }
+    names = []
+    for row in payload.groups:
+        name = row.name.strip()
+        if not name:
+            raise HTTPException(400, "分组名不能为空")
+        if name in names:
+            raise HTTPException(400, f"分组 {name} 重复")
+        names.append(name)
+        raw[name] = {"buy": row.buy, "sell": row.sell}
+    if "default" not in names:
+        raise HTTPException(400, "必须保留 default 分组")
+    try:
+        config = parse_strategy_groups(raw)
+        saved = save_strategy_groups(STRATEGY_GROUPS, config)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _groups_payload(saved)
+
+
+class WatchlistGroupUpdate(BaseModel):
+    model_config = {"allow_inf_nan": False}
+    group: str = Field(default="default", min_length=1, max_length=40)
+
+
+@router.get("/watchlist")
+def get_watchlist():
+    from dividend_grid.watchlist_store import watchlist_items
+
+    try:
+        items = watchlist_items(WATCHLIST)
+    except ValueError as exc:
+        raise HTTPException(500, str(exc)) from exc
+    configured = set(_watchlist_groups())
+    try:
+        config = load_strategy_groups(STRATEGY_GROUPS) if STRATEGY_GROUPS.exists() else parse_strategy_groups({})
+        configured.update(name for name in config.groups if name != "default")
+    except ValueError:
+        pass
+    return {
+        "items": items,
+        "group_options": ["default", *sorted(configured)],
+    }
+
+
+@router.put("/watchlist/{code}")
+def update_watchlist_group(code: str, payload: WatchlistGroupUpdate):
+    from dividend_grid.watchlist_store import update_watchlist_group as save_group
+
+    try:
+        key = canonical_code(code)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    group = payload.group.strip() or "default"
+    try:
+        item = save_group(WATCHLIST, key, group)
+    except KeyError:
+        raise HTTPException(404, f"监控清单中没有 {key}") from None
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return item
 
 
 @router.get("/accounts/{account_id}/cash-events")

@@ -13,6 +13,11 @@ export const deleteCashEvent = (id, eventId) => client.delete(`/strategy/account
 export const getStrategySignals = id => client.get(`/strategy/accounts/${id}/signals`).then(r => r.data)
 export const refreshStrategySignals = id => client.post(`/strategy/accounts/${id}/signals`, null, { timeout: 260000 }).then(r => r.data)
 export const updatePortfolioRules = data => client.put('/strategy/portfolio-rules', data).then(r => r.data)
+export const getStrategyGroups = () => client.get('/strategy/groups').then(r => r.data)
+export const updateStrategyGroups = data => client.put('/strategy/groups', data).then(r => r.data)
+export const getStrategyWatchlist = () => client.get('/strategy/watchlist').then(r => r.data)
+export const updateStrategyWatchlistGroup = (code, data) =>
+  client.put(`/strategy/watchlist/${encodeURIComponent(code)}`, data).then(r => r.data)
 
 export const getDashboard = (scope = 'index') =>
   client.get('/dashboard', { params: { scope } }).then((r) => r.data)

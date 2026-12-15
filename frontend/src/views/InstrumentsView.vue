@@ -1,5 +1,5 @@
 <script setup>
-import { h, onMounted, reactive, ref } from 'vue'
+import { computed, h, onMounted, reactive, ref } from 'vue'
 import {
   NButton,
   NDataTable,
@@ -18,7 +18,9 @@ import {
   deleteInstrument,
   getAccounts,
   getInstruments,
+  getStrategyWatchlist,
   updateInstrument,
+  updateStrategyWatchlistGroup,
 } from '../api/client'
 
 const message = useMessage()
@@ -27,6 +29,7 @@ const showModal = ref(false)
 const editingId = ref(null)
 const instruments = ref([])
 const accounts = ref([])
+const groupOptions = ref([{ label: 'default', value: 'default' }])
 
 const categoryOptions = [
   { label: '纳指', value: 'nasdaq' },
@@ -51,17 +54,26 @@ const form = reactive({
   category: 'other',
   account_id: null,
   currency: 'CNY',
+  strategy_group: 'default',
+  onWatchlist: false,
 })
+
+const editingOnWatchlist = computed(() => form.onWatchlist)
 
 async function loadData() {
   loading.value = true
   try {
-    const [instrumentRows, accountRows] = await Promise.all([
+    const [instrumentRows, accountRows, watchlist] = await Promise.all([
       getInstruments(),
       getAccounts(),
+      getStrategyWatchlist(),
     ])
     instruments.value = instrumentRows
     accounts.value = accountRows
+    groupOptions.value = (watchlist.group_options || ['default']).map((name) => ({
+      label: name,
+      value: name,
+    }))
   } finally {
     loading.value = false
   }
@@ -76,6 +88,8 @@ function resetForm() {
   form.category = 'other'
   form.account_id = accounts.value[0]?.id ?? null
   form.currency = 'CNY'
+  form.strategy_group = 'default'
+  form.onWatchlist = false
 }
 
 function openCreate() {
@@ -90,6 +104,17 @@ function openEdit(row) {
   form.category = row.category
   form.account_id = row.account_id
   form.currency = row.currency
+  form.onWatchlist = row.strategy_group != null
+  form.strategy_group = row.strategy_group || 'default'
+  if (
+    form.onWatchlist &&
+    !groupOptions.value.some((item) => item.value === form.strategy_group)
+  ) {
+    groupOptions.value = [
+      ...groupOptions.value,
+      { label: form.strategy_group, value: form.strategy_group },
+    ]
+  }
   showModal.value = true
 }
 
@@ -110,6 +135,11 @@ async function submitForm() {
   try {
     if (editingId.value) {
       await updateInstrument(editingId.value, payload)
+      if (form.onWatchlist) {
+        await updateStrategyWatchlistGroup(form.code.trim(), {
+          group: (form.strategy_group || 'default').trim() || 'default',
+        })
+      }
       message.success('品种已更新')
     } else {
       await createInstrument(payload)
@@ -150,6 +180,12 @@ const columns = [
     key: 'category',
     width: 90,
     render: (row) => categoryLabelMap[row.category] || row.category,
+  },
+  {
+    title: '红利分组',
+    key: 'strategy_group',
+    width: 100,
+    render: (row) => row.strategy_group ?? '-',
   },
   { title: '账户', key: 'account_name', width: 80 },
   { title: '币种', key: 'currency', width: 70 },
@@ -197,7 +233,9 @@ const columns = [
     <div class="header-row">
       <div>
         <h1 class="page-title">品种管理</h1>
-        <p class="page-desc">支持自定义添加 ETF / QDII 代码，名称和分类可随时修改</p>
+        <p class="page-desc">
+          支持自定义添加 ETF / QDII 代码；监控清单内的股票可改红利分组，默认 default
+        </p>
       </div>
       <NButton type="primary" @click="openCreate">新增品种</NButton>
     </div>
@@ -221,6 +259,15 @@ const columns = [
         </NFormItem>
         <NFormItem label="分类">
           <NSelect v-model:value="form.category" :options="categoryOptions" />
+        </NFormItem>
+        <NFormItem v-if="editingOnWatchlist" label="红利分组">
+          <NSelect
+            v-model:value="form.strategy_group"
+            filterable
+            tag
+            :options="groupOptions"
+            placeholder="default"
+          />
         </NFormItem>
         <NFormItem label="账户">
           <NSelect

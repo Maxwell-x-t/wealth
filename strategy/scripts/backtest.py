@@ -9,7 +9,6 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from dividend_grid.backtest import Costs, History, SCENARIOS, Simulation, dataset_fingerprint
-from dividend_grid.grid import GroupThresholds
 from dividend_grid.portfolio import load_limits
 from dividend_grid.quality import load_quality_config
 from dividend_grid.coverage import CoverageConfig
@@ -37,8 +36,10 @@ def main():
             history_cache[caliber] = History.load(args.data, caliber=caliber)
         return history_cache[caliber]
 
+    from dividend_grid.strategy_groups import load_strategy_groups
+    groups_config = load_strategy_groups(Path("strategy_groups.json"))
     raw_groups = json.loads(Path("strategy_groups.json").read_text(encoding="utf-8"))
-    groups = {group: GroupThresholds(tuple(value["buy"]), tuple(value["sell"])) for group, value in raw_groups.items()}
+    groups = groups_config.groups
     limits = load_limits(Path("portfolio_rules.json"))
     quality = load_quality_config(json.loads(Path("quality_rules.json").read_text(encoding="utf-8")))
     costs = Costs(slippage=args.slippage, dividend_tax=not args.no_dividend_tax)
@@ -47,9 +48,13 @@ def main():
     for scenario in SCENARIOS:
         if args.scenarios and scenario.key not in args.scenarios:
             continue
-        result = Simulation(history_for(scenario.caliber), scenario, groups, limits, args.start,
-                            args.end, args.capital, costs, args.dividend_delay,
-                            quality_config=quality).run()
+        result = Simulation(
+            history_for(scenario.caliber), scenario, groups, limits, args.start,
+            args.end, args.capital, costs, args.dividend_delay,
+            quality_config=quality,
+            buy_targets=groups_config.share_structure.buy_targets,
+            sell_keeps=groups_config.share_structure.sell_keeps,
+        ).run()
         summaries.append(result["metrics"])
         (args.output / f"{scenario.key}.json").write_text(
             json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")

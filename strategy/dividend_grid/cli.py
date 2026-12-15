@@ -79,23 +79,13 @@ def _load_watchlist(path: Path) -> list[StockSpec]:
     return out
 
 
-def _load_groups(path: Path) -> dict:
-    """读取分组阈值配置。返回 {分组名: GroupThresholds}，始终包含 default。"""
-    from .grid import GroupThresholds, DEFAULT_BUY, DEFAULT_SELL
+def _load_groups(path: Path):
+    """读取分组阈值与全局份数结构。文件缺失时用默认。"""
+    from .strategy_groups import load_strategy_groups, parse_strategy_groups
 
-    raw = _load_json(path)
-    groups: dict[str, GroupThresholds] = {}
-    for name, cfg in raw.items():
-        buy = cfg.get("buy")
-        sell = cfg.get("sell")
-        if not (buy and sell and len(buy) == 3 and len(sell) == 3):
-            raise ValueError(f"分组 {name} 配置需含 3 个 buy 与 3 个 sell 阈值")
-        groups[name] = GroupThresholds(
-            buy=(float(buy[0]), float(buy[1]), float(buy[2])),
-            sell=(float(sell[0]), float(sell[1]), float(sell[2])),
-        )
-    groups.setdefault("default", GroupThresholds(buy=DEFAULT_BUY, sell=DEFAULT_SELL))
-    return groups
+    if not path.exists():
+        return parse_strategy_groups({})
+    return load_strategy_groups(path)
 
 
 def _parse_holdings_arg(items: list[str]) -> dict[str, float]:
@@ -201,7 +191,7 @@ def _main(argv: Optional[list[str]] = None) -> int:
         if args.groups_file
         else _default_path("strategy_groups.json")
     )
-    groups = _load_groups(groups_path)
+    groups_config = _load_groups(groups_path)
 
     # 分红质量规则
     quality_path = (
@@ -217,7 +207,9 @@ def _main(argv: Optional[list[str]] = None) -> int:
 
     cfg = GridConfig(
         default_weight=args.pool,
-        groups=groups,
+        buy_targets=groups_config.share_structure.buy_targets,
+        sell_keeps=groups_config.share_structure.sell_keeps,
+        groups=groups_config.groups,
         veto_buy_on_risk=qcfg.veto_buy_on_risk,
         veto_buy_on_unknown=qcfg.veto_buy_on_unknown,
         veto_buy_on_coverage_risk=qcfg.veto_buy_on_coverage_risk,

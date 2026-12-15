@@ -121,16 +121,43 @@ def _quality_cell(d: Decision) -> str:
     return f"{e}-"
 
 
-def _price_ladder_str(ladder: tuple[tuple[float, float], ...]) -> str:
-    """把 ((份数, 股价), ...) 渲染成 '22.69/20.66/19.28'。"""
+def _shares_label(counts: tuple[float, ...] | list[float]) -> str:
+    return "/".join(_fmt(c) for c in counts)
+
+
+def _price_ladder_str(
+    ladder: tuple[tuple[float, float], ...],
+    thresholds: tuple[float, ...] = (),
+) -> str:
+    """把 ((份数, 股价), ...) 渲染成 '22.69(5.1%)/20.66(5.6%)/19.28(6.0%)'。"""
     if not ladder:
         return "-"
-    return "/".join(f"{p:.2f}" for _, p in ladder)
+    parts = []
+    for index, (_count, price) in enumerate(ladder):
+        if index < len(thresholds) and thresholds[index] > 0:
+            parts.append(f"{price:.2f}({thresholds[index]:g}%)")
+        else:
+            parts.append(f"{price:.2f}")
+    return "/".join(parts)
 
 
 def _buy_price_cell(d: Decision) -> str:
-    """买入价列：各买入档（6/9/12 份）对应的股价。"""
-    return _price_ladder_str(d.buy_price_ladder)
+    """买入价列：各买入档对应的股价，并标注股息阈值。"""
+    return _price_ladder_str(d.buy_price_ladder, d.buy_thresholds)
+
+
+def _result_buy_share_label(result: PortfolioResult) -> str:
+    for d in result.decisions:
+        if d.buy_price_ladder:
+            return _shares_label(count for count, _ in d.buy_price_ladder)
+    return "6/9/12"
+
+
+def _result_sell_share_label(result: PortfolioResult) -> str:
+    for d in result.decisions:
+        if d.sell_price_ladder:
+            return _shares_label(count for count, _ in d.sell_price_ladder)
+    return "9/6/2"
 
 
 def _price_legend(decisions: list[Decision]) -> str:
@@ -150,12 +177,12 @@ def _price_legend(decisions: list[Decision]) -> str:
 
 
 def _msg_price_txt(d: Decision) -> str:
-    """提醒正文里的价格提示：买入档价（有则附卖出档价）。"""
+    """提醒正文里的价格提示：买入档价（有则附卖出档价），价格后带股息阈值。"""
     parts: list[str] = []
     if d.buy_price_ladder:
-        parts.append("买 " + _price_ladder_str(d.buy_price_ladder))
+        parts.append("买 " + _price_ladder_str(d.buy_price_ladder, d.buy_thresholds))
     if d.sell_price_ladder and d.action == "SELL":
-        parts.append("卖 " + _price_ladder_str(d.sell_price_ladder))
+        parts.append("卖 " + _price_ladder_str(d.sell_price_ladder, d.sell_thresholds))
     return (" · " + " / ".join(parts)) if parts else ""
 
 
@@ -179,9 +206,10 @@ def _industry_concentration(result: PortfolioResult) -> list[tuple[str, float, f
 def render_table(result: PortfolioResult) -> str:
     """渲染纯文本建议表（按股息率从高到低）。"""
     lines: list[str] = []
+    buy_shares = _result_buy_share_label(result)
     header = (
         f"{'代码':<10}{'名称':<10}{'行业':<8}{'股息率':>8}{'质量':>9}  "
-        f"{'买入价(6/9/12份)':<18} {'当前':>8} | {'目标':>8} | {'动作':<18}  {'档位'}"
+        f"{'买入价(' + buy_shares + '份)':<28} {'当前':>8} | {'目标':>8} | {'动作':<18}  {'档位'}"
     )
     lines.append(header)
     lines.append("-" * 132)
@@ -241,15 +269,20 @@ def render_table(result: PortfolioResult) -> str:
     if ladder_rows:
         lines.append(
             "买入价 = 该股达到对应档位股息率所需股价（按每股分红不变由现价推算），"
-            "依次对应加仓至 6/9/12 份"
+            f"依次对应加仓至 {_result_buy_share_label(result)} 份；价格后括号为档位股息"
         )
         legend = _price_legend(ladder_rows)
         if legend:
             lines.append(f"买入价档位阈值（分组）：{legend}")
     sell_rows = [d for d in result.decisions if d.sell_price_ladder]
     if sell_rows:
-        lines.append("卖出价(保留9/6/2份): " + " | ".join(
-            f"{d.stock.name} {_price_ladder_str(d.sell_price_ladder)}" for d in sell_rows))
+        lines.append(
+            f"卖出价(保留{_result_sell_share_label(result)}份): "
+            + " | ".join(
+                f"{d.stock.name} {_price_ladder_str(d.sell_price_ladder, d.sell_thresholds)}"
+                for d in sell_rows
+            )
+        )
     no_price = [d.stock.name for d in result.decisions
                 if d.stock.data_available and not d.buy_price_ladder]
     if no_price:
@@ -318,7 +351,8 @@ def build_dividend_message(result: PortfolioResult) -> tuple[str, str]:
         lines.append("")
         lines.append(
             f"> 买入价＝该股涨跌到对应档位股息率所需的股价（每股分红不变推算），"
-            f"依次对应加仓至 6/9/12 份；阈值 {legend}"
+            f"依次对应加仓至 {_result_buy_share_label(result)} 份；"
+            f"价格后括号为档位股息；阈值 {legend}"
         )
 
     # 分红质量提示（🔴/🟡）

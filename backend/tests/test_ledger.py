@@ -78,6 +78,65 @@ def test_update_portfolio_rules(client, tmp_path, monkeypatch):
     assert summary(client)["min_cash_pct"] == 15
 
 
+def test_update_watchlist_group(client, tmp_path, monkeypatch):
+    path = tmp_path / "watchlist.json"
+    path.write_text(json.dumps({
+        "sh600096": {"name": "云天化", "group": "公用能源"},
+        "sh600036": {"name": "招商银行", "group": "金融"},
+    }, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr("app.routers.strategy.WATCHLIST", path)
+    monkeypatch.setattr("app.routers.instruments.WATCHLIST", path)
+
+    listed = client.get("/api/strategy/watchlist")
+    assert listed.status_code == 200, listed.text
+    assert {item["code"]: item["group"] for item in listed.json()["items"]}["sh600096"] == "公用能源"
+
+    saved = client.put("/api/strategy/watchlist/600096", json={"group": "消费"})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["group"] == "消费"
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["sh600096"]["group"] == "消费"
+    assert written["sh600096"]["name"] == "云天化"
+
+    missing = client.put("/api/strategy/watchlist/600941", json={"group": "电信"})
+    assert missing.status_code == 404
+
+
+def test_update_strategy_groups(client, tmp_path, monkeypatch):
+    path = tmp_path / "strategy_groups.json"
+    path.write_text(json.dumps({
+        "default": {"buy": [5.1, 5.6, 6.0], "sell": [4.9, 4.6, 4.2]},
+    }, ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setattr("app.routers.strategy.STRATEGY_GROUPS", path)
+
+    current = client.get("/api/strategy/groups")
+    assert current.status_code == 200, current.text
+    assert current.json()["buy_targets"] == [6, 9, 12]
+
+    saved = client.put("/api/strategy/groups", json={
+        "buy_targets": [5, 8, 11],
+        "sell_keeps": [8, 5, 2],
+        "groups": [
+            {"name": "default", "buy": [5.1, 5.6, 6.0], "sell": [4.9, 4.6, 4.2]},
+            {"name": "金融", "buy": [5.5, 6.0, 6.5], "sell": [4.9, 4.6, 4.2]},
+        ],
+    })
+    assert saved.status_code == 200, saved.text
+    body = saved.json()
+    assert body["buy_targets"] == [5, 8, 11]
+    assert body["sell_keeps"] == [8, 5, 2]
+    assert {row["name"] for row in body["groups"]} == {"default", "金融"}
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["share_structure"]["buy_targets"] == [5, 8, 11]
+
+    rejected = client.put("/api/strategy/groups", json={
+        "buy_targets": [5, 8, 11],
+        "sell_keeps": [8, 5, 2],
+        "groups": [{"name": "金融", "buy": [5.5, 6.0, 6.5], "sell": [4.9, 4.6, 4.2]}],
+    })
+    assert rejected.status_code == 400
+
+
 def test_opening_is_not_a_fake_trade(client):
     s = summary(client)
     assert s["cash"] == 10000 and s["equity"] == 14000 and s["pnl_since_opening"] == 0

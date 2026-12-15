@@ -484,9 +484,9 @@ def test_table_and_message_render_buy_price():
     table = render_table(res)
     assert "买入价(6/9/12份)" in table
     # 20*6.10/5.1 = 23.92, 20*6.10/5.6 = 21.79, 20*6.10/6.0 = 20.33
-    assert "23.92/21.79/20.33" in table
+    assert "23.92(5.1%)/21.79(5.6%)/20.33(6%)" in table
     assert "买入价档位阈值" in table
 
     _title, content = build_dividend_message(res)
-    assert "买 23.92/21.79/20.33" in content
+    assert "买 23.92(5.1%)/21.79(5.6%)/20.33(6%)" in content
     assert "买入价" in content

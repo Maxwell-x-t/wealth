@@ -6,12 +6,26 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models.models import Account, Instrument, StrategyAccount, Transaction
 from app.schemas.schemas import InstrumentCreate, InstrumentOut, InstrumentUpdate
-from app.services.ledger import begin_write, register_instrument
+from app.services.ledger import begin_write, canonical_code, register_instrument
+from app.services.strategy_account import STRATEGY_DIR
+from dividend_grid.watchlist_store import watchlist_group_map
 
 router = APIRouter(prefix="/api/instruments", tags=["instruments"])
+WATCHLIST = STRATEGY_DIR / "watchlist.json"
 
 
-def _enrich(instrument: Instrument) -> InstrumentOut:
+def _strategy_group_for(code: str, groups: dict[str, str]) -> Optional[str]:
+    try:
+        key = canonical_code(code)
+    except ValueError:
+        return None
+    if key not in groups:
+        return None
+    return groups.get(key) or "default"
+
+
+def _enrich(instrument: Instrument, groups: Optional[dict[str, str]] = None) -> InstrumentOut:
+    groups = groups if groups is not None else watchlist_group_map(WATCHLIST)
     return InstrumentOut(
         id=instrument.id,
         code=instrument.code,
@@ -21,6 +35,7 @@ def _enrich(instrument: Instrument) -> InstrumentOut:
         currency=instrument.currency,
         is_active=instrument.is_active,
         account_name=instrument.account.name if instrument.account else None,
+        strategy_group=_strategy_group_for(instrument.code, groups),
     )
 
 
@@ -45,7 +60,8 @@ def list_instruments(active_only: bool = False, db: Session = Depends(get_db)):
     query = db.query(Instrument).order_by(Instrument.id)
     if active_only:
         query = query.filter(Instrument.is_active.is_(True))
-    return [_enrich(item) for item in query.all()]
+    groups = watchlist_group_map(WATCHLIST)
+    return [_enrich(item, groups) for item in query.all()]
 
 
 @router.post("", response_model=InstrumentOut)

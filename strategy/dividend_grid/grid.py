@@ -24,17 +24,20 @@ import math
 
 from .models import Stock, Decision, PortfolioResult
 
-# 份数结构固定：买入目标 6/9/12，卖出后保留 9/6/2（底仓 2）。
-# 各分组只调「股息率档位阈值」，不调份数结构。
+# 默认份数结构：买入目标 6/9/12，卖出后保留 9/6/2（底仓 2）。
+# 行业分组主要调股息率阈值；份数结构可在 strategy_groups.json 全局覆盖。
 BUY_TARGETS = (6.0, 9.0, 12.0)   # 对应 buy 阈值 [b1, b2, b3]
-SELL_CUMULATIVE = (3.0, 6.0, 10.0)  # 对应 sell 阈值 [s1, s2, s3] 的累计卖出份数
+DEFAULT_SELL_KEEPS = (9.0, 6.0, 2.0)  # 对应 sell 阈值 [s1, s2, s3] 的保留份数
+SELL_CUMULATIVE = tuple(
+    BUY_TARGETS[2] - keep for keep in DEFAULT_SELL_KEEPS
+)  # 兼容旧测试：累计卖出 3/6/10
 
 # 默认分组阈值（与原纯个股版一致）
 DEFAULT_BUY = (5.1, 5.6, 6.0)
 DEFAULT_SELL = (4.9, 4.6, 4.2)
 
 # 动态阈值（方案A）：用该股自身滚动分位替代绝对股息率，自动适应中枢漂移。
-# 分位越高＝相对自身历史越便宜。份数结构与绝对值模式完全一致（6/9/12，保留 9/6/2）。
+# 分位越高＝相对自身历史越便宜。份数结构默认与绝对值模式一致。
 PERCENTILE_BUY = (65.0, 80.0, 90.0)   # ≥65/80/90 分位 -> 目标 6/9/12 份
 PERCENTILE_SELL = (35.0, 20.0, 10.0)  # ≤35/20/10 分位 -> 累计卖 3/6/10 份
 
@@ -43,8 +46,8 @@ PERCENTILE_SELL = (35.0, 20.0, 10.0)  # ≤35/20/10 分位 -> 累计卖 3/6/10 �
 class GroupThresholds:
     """单个行业分组的股息率档位阈值。
 
-    buy = (b1, b2, b3)，b1<b2<b3；股息率 ≥bN 时目标 6/9/12 份。
-    sell = (s1, s2, s3)，s1>s2>s3；股息率 <sN 时逐档减仓（保留 9/6/2）。
+    buy = (b1, b2, b3)，b1<b2<b3；股息率 ≥bN 时目标对应 buy_targets。
+    sell = (s1, s2, s3)，s1>s2>s3；股息率 <sN 时逐档减仓到 sell_keeps。
     持有带 = [s1, b1)。
     """
 
@@ -60,8 +63,10 @@ def _default_groups() -> dict[str, GroupThresholds]:
 class GridConfig:
     """网格参数。"""
 
-    full_shares: float = 12.0  # 满仓份数
-    floor_shares: float = 2.0  # 普通网格底仓；已确认的基本面退出可清仓
+    buy_targets: tuple[float, float, float] = BUY_TARGETS
+    sell_keeps: tuple[float, float, float] = DEFAULT_SELL_KEEPS
+    full_shares: float = 12.0  # 满仓份数；默认与 buy_targets[2] 对齐
+    floor_shares: float = 2.0  # 普通网格底仓；默认与 sell_keeps[2] 对齐
     default_weight: float = 0.12  # 单只满仓净值占总资产比例（--pool）
     groups: dict[str, GroupThresholds] = field(default_factory=_default_groups)
     dynamic_percentile: bool = False  # 方案A：改用该股自身滚动分位作为阈值
@@ -78,6 +83,18 @@ class GridConfig:
     reserved_cash_pct: float = 0.0
 
     def __post_init__(self) -> None:
+        self.buy_targets = tuple(float(x) for x in self.buy_targets)  # type: ignore[assignment]
+        self.sell_keeps = tuple(float(x) for x in self.sell_keeps)  # type: ignore[assignment]
+        if len(self.buy_targets) != 3 or len(self.sell_keeps) != 3:
+            raise ValueError("买入目标与卖出保留须各为 3 档")
+        t1, t2, t3 = self.buy_targets
+        k1, k2, k3 = self.sell_keeps
+        if not (0 < t1 < t2 < t3):
+            raise ValueError("买入目标份数须满足 0 < 一档 < 二档 < 三档")
+        if not (t3 > k1 > k2 > k3 >= 0):
+            raise ValueError("卖出保留份数须满足 满仓 > 一档 > 二档 > 三档 ≥ 0")
+        self.full_shares = float(t3)
+        self.floor_shares = float(k3)
         for value in (self.min_cash_pct, self.max_industry_pct, *self.industry_limits.values(),
                       self.external_position_pct, self.reserved_cash_pct):
             if not math.isfinite(value) or not 0 <= value <= 100:
@@ -130,7 +147,6 @@ def decide(stock: Stock, current_shares: float, cfg: GridConfig | None = None) -
     cfg = cfg or GridConfig()
     th = cfg.thresholds_for(stock.group)
     y = stock.dividend_yield
-    full = cfg.full_shares
     floor = cfg.floor_shares
     svp = _share_value_pct(stock.weight, cfg)
 
@@ -175,21 +191,22 @@ def decide(stock: Stock, current_shares: float, cfg: GridConfig | None = None) -
     sell_ladder: tuple[tuple[float, float], ...] = ()
     buy_thresholds: tuple[float, ...] = ()
     sell_thresholds: tuple[float, ...] = ()
+    buy_targets = cfg.buy_targets
+    sell_keeps = cfg.sell_keeps
     if not use_dynamic:
         buy_thresholds = (b1, b2, b3)
         sell_thresholds = (s1, s2, s3)
-        buy_ladder = price_ladder(stock.price, y, buy_thresholds, BUY_TARGETS)
-        keep_counts = tuple(max(floor, full - c) for c in SELL_CUMULATIVE)
-        sell_ladder = price_ladder(stock.price, y, sell_thresholds, keep_counts)
+        buy_ladder = price_ladder(stock.price, y, buy_thresholds, buy_targets)
+        sell_ladder = price_ladder(stock.price, y, sell_thresholds, sell_keeps)
 
     if value >= b1:
         # 买入区
         if value >= b3:
-            target = BUY_TARGETS[2]
+            target = buy_targets[2]
         elif value >= b2:
-            target = BUY_TARGETS[1]
+            target = buy_targets[1]
         else:
-            target = BUY_TARGETS[0]
+            target = buy_targets[0]
         if current_shares < target:
             action, new = "BUY", target
         else:
@@ -203,12 +220,12 @@ def decide(stock: Stock, current_shares: float, cfg: GridConfig | None = None) -
     else:
         # 卖出区 value < s1，跌破档位逐档减仓
         if value < s3:
-            cum_sell = SELL_CUMULATIVE[2]
+            keep = sell_keeps[2]
         elif value < s2:
-            cum_sell = SELL_CUMULATIVE[1]
+            keep = sell_keeps[1]
         else:
-            cum_sell = SELL_CUMULATIVE[0]
-        keep = max(floor, full - cum_sell)
+            keep = sell_keeps[0]
+        keep = max(floor, keep)
         target = keep
         if current_shares > keep:
             action, new = "SELL", keep
