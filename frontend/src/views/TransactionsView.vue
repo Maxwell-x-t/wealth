@@ -164,7 +164,7 @@ async function applyPlanFromQuery() {
     form.note = route.query.note ? String(route.query.note) : ''
     form.plan_phase = route.query.phase ? String(route.query.phase) : null
     if (route.query.plan_date) {
-      form.trade_date = new Date(String(route.query.plan_date)).getTime()
+      form.trade_date = planTradeDate(route.query.plan_date)
     }
     applyInstrumentDefaults()
     showModal.value = true
@@ -198,11 +198,17 @@ async function applyPlanFromQuery() {
   form.note = route.query.note ? String(route.query.note) : ''
   form.plan_phase = route.query.phase ? String(route.query.phase) : null
   if (route.query.plan_date) {
-    form.trade_date = new Date(String(route.query.plan_date)).getTime()
+    form.trade_date = planTradeDate(route.query.plan_date)
   }
   applyInstrumentDefaults()
   showModal.value = true
   router.replace({ path: '/transactions' })
+}
+
+// 计划日晚于今天时，成交日期预填今天，避免录成未来日期
+function planTradeDate(planDate) {
+  const planned = new Date(String(planDate)).getTime()
+  return Number.isFinite(planned) ? Math.min(planned, Date.now()) : Date.now()
 }
 
 function applyInstrumentDefaults() {

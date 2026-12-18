@@ -4,6 +4,7 @@ from app.services.investment_plan import (
     _apply_defers,
     _apply_hk_max_cap,
     _init_plan_fields,
+    _match_dca_group_by_week,
     _match_hk_whole_share_group,
     _upcoming_plans,
     plan_skip_key,
@@ -87,6 +88,38 @@ def test_defer_moves_amount_to_next_open_plan():
     assert upcoming["rolled_over_count"] == 1
     assert upcoming["amount_cny"] == 80
     assert older["rolled_over_amount_cny"] == 0
+
+
+def test_dca_match_counts_buys_in_gaps_and_deferred_windows(monkeypatch):
+    today = date.today()
+    done = _plan(today - timedelta(days=28), 100, account="大陆", category="sp500")
+    deferred = _plan(today - timedelta(days=14), 100, account="大陆", category="sp500", status="deferred")
+    target = _plan(today + timedelta(days=7), 100, account="大陆", category="sp500")
+    target["rolled_over_amount_cny"] = 100
+    target["rolled_over_count"] = 1
+    target["amount_cny"] = 200
+
+    class Tx:
+        def __init__(self, tx_id, trade_date):
+            self.id = tx_id
+            self.trade_date = trade_date
+
+    txs = [
+        Tx(1, done["plan_date"]),
+        Tx(2, deferred["plan_date"]),
+        Tx(3, today - timedelta(days=1)),
+    ]
+    monkeypatch.setattr(
+        "app.services.investment_plan._load_group_transactions",
+        lambda *args, **kwargs: (txs, {}, {1: 100.0, 2: 80.0, 3: 70.0}),
+    )
+
+    _match_dca_group_by_week([done, deferred, target], None, {}, 7.2)
+
+    assert done["matched_amount_cny"] == 100
+    assert deferred["matched_amount_cny"] == 0
+    assert target["matched_amount_cny"] == 150
+    assert target["status"] == "pending"
 
 
 def test_upcoming_hides_old_hk_accumulating_and_keeps_latest_ready():

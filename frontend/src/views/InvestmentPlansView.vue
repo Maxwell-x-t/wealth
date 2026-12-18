@@ -254,6 +254,14 @@ function renderAmount(row) {
   if (row.matched_amount_cny > 0 && ['partial', 'today', 'done'].includes(row.status)) {
     lines.push(`已投入 ${formatMoney(row.matched_amount_cny, currency)}`)
   }
+  if (
+    row.matched_amount_cny > 0
+    && !row.whole_share_mode
+    && !['skipped', 'deferred'].includes(row.status)
+  ) {
+    const remaining = Math.round((total - Number(row.matched_amount_cny)) * 100) / 100
+    lines.push(remaining > 0.01 ? `还需 ${formatMoney(remaining, currency)}` : '已投满')
+  }
   return h('div', { style: 'line-height: 1.4' }, lines.map((text, index) => {
     const isNote = typeof text === 'string' && row.adjustment_note && text === row.adjustment_note
     if (typeof text !== 'string') {

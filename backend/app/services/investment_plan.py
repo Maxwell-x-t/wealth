@@ -452,6 +452,7 @@ def _match_dca_group_by_week(
 
     pending_debit = 0.0
     pending_credit = 0.0
+    prev_window_end: Optional[date] = None
 
     for plan in group:
         if plan["status"] in ("done", "skipped", "deferred"):
@@ -478,11 +479,16 @@ def _match_dca_group_by_week(
         elif rollover_in > 0 or credit_applied > 0 or defer_in > 0:
             plan["amount_cny"] = round(max(0.0, net_needed), 2)
 
+        window_start, window_end = _window_bounds(plan["plan_date"])
+        if prev_window_end is not None:
+            # 首尾相接：延期计划期间和两期之间的买入都记入下一笔
+            window_start = min(window_start, prev_window_end + timedelta(days=1))
+
         if net_needed <= 0:
             _apply_match_result(plan, 0.0, 0.0, True)
             continue
 
-        window_start, window_end = _window_bounds(plan["plan_date"])
+        prev_window_end = window_end
         consumed = _consume_in_range(txs, tx_remaining, window_start, window_end)
         fulfilled = _is_fulfilled(consumed, net_needed)
         _apply_match_result(
